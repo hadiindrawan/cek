@@ -1,0 +1,5 @@
+{
+  "name": "format-on-save",
+  "version": "0.1.0",
+  "description": "Formats files after the agent edits them."
+}

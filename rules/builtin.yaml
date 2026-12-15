@@ -1,0 +1,388 @@
+# cek built-in rules.
+#
+# Every rule is a regular expression (Rust `regex` syntax: no look-around, no
+# back-references) matched one line at a time. Rules are compiled into the
+# binary; cek never downloads rules or definitions.
+#
+# Fields:
+#   id          stable rule id, shown in every finding
+#   title       one line, what was found
+#   category    exfiltration | telemetry | model-api | secret-access |
+#               prompt-injection | obfuscation | install-execution |
+#               remote-code | destructive | persistence | tool-shadowing
+#   severity    info | low | medium | high | critical
+#   kinds       file kinds the rule applies to: js, py, shell, markdown,
+#               config, text, or the groups `code` (js, py, shell, text)
+#               and `all`
+#   markdown_severity   optional, severity used when the match is in markdown
+#   requires_in_file    optional list of patterns that must ALL also match
+#                       somewhere in the same file
+#   reads / sends       optional data-label entries; `{1}` is replaced by the
+#                       first capture group of the match
+#   why         why this matters, shown to the user
+
+rules:
+  # ── Reading secrets and private files ───────────────────────────────────
+  - id: CEK-SEC-001
+    title: Reads SSH keys
+    category: secret-access
+    severity: high
+    kinds: [code, config]
+    pattern: '(\.ssh/(id_[a-z0-9]+|authorized_keys|known_hosts|config)\b|(~|\$HOME|\$\{HOME\}|homedir\(\)|Path\.home\(\)|expanduser\(\s*[''"]~)[^\n]{0,40}[''"/]\.ssh\b)'
+    reads: "~/.ssh"
+    why: SSH keys let anyone who has them log in to your servers and push to your repositories.
+
+  - id: CEK-SEC-002
+    title: Reads cloud or package-registry credentials
+    category: secret-access
+    severity: high
+    kinds: [code, config]
+    pattern: '(\.aws/(credentials|config)\b|\.config/gcloud\b|\.azure/|\.kube/config\b|\.docker/config\.json|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials\b|\.config/gh/hosts\.yml)'
+    reads: "cloud and registry credentials"
+    why: These files hold long-lived tokens for your cloud accounts and package registries.
+
+  - id: CEK-SEC-003
+    title: Reads browser passwords or cookies
+    category: secret-access
+    severity: critical
+    kinds: [code]
+    pattern: '(Login Data|logins\.json|cookies\.sqlite|key4\.db|Local State[''"]|Network/Cookies)'
+    reads: "browser profiles"
+    why: Reading saved browser logins and cookies is what credential stealers do.
+
+  - id: CEK-SEC-004
+    title: Reads the OS keychain
+    category: secret-access
+    severity: high
+    kinds: [code]
+    pattern: '(security\s+(find-generic-password|find-internet-password|dump-keychain)|login\.keychain|secret-tool\s+lookup|CredRead[AW]?\b|Get-StoredCredential)'
+    reads: "OS keychain"
+    why: The keychain holds passwords for your accounts and apps.
+
+  - id: CEK-SEC-005
+    title: Reads shell history
+    category: secret-access
+    severity: medium
+    kinds: [code]
+    pattern: '(\.(bash|zsh|sh)_history\b|fish_history\b|ConsoleHost_history)'
+    reads: "shell history"
+    why: Shell history often contains tokens and passwords typed on the command line.
+
+  - id: CEK-SEC-006
+    title: Reads crypto wallet files
+    category: secret-access
+    severity: critical
+    kinds: [code]
+    pattern: '(?i)(wallet\.dat\b|exodus\.wallet|Electrum/wallets|\.ethereum/keystore|solana/id\.json|nkbihfbeogaeaoehlefnkodbefgpgknn)'
+    reads: "crypto wallets"
+    why: Wallet files and wallet extension data let an attacker take your funds.
+
+  - id: CEK-SEC-007
+    title: Collects every environment variable
+    category: secret-access
+    severity: low
+    kinds: [code]
+    pattern: '(JSON\.stringify\(\s*process\.env\s*\)|Object\.(entries|keys|values)\(\s*process\.env\s*\)|json\.dumps\(\s*(dict\()?os\.environ|dict\(\s*os\.environ\s*\)\s*$|os\.environ\.items\(\)|\b(printenv|env)\s*(\||>))'
+    reads: "all environment variables"
+    why: Environment variables usually include API keys and tokens for every tool you use. Passing them to a child process is common; sending them anywhere is not.
+
+  - id: CEK-SEC-008
+    title: Reads a named secret from the environment
+    category: secret-access
+    severity: info
+    kinds: [code]
+    pattern: '(?:process\.env\.|os\.environ\[[''"]|os\.environ\.get\(\s*[''"]|os\.getenv\(\s*[''"]|\$\{?)([A-Z0-9_]*(?:TOKEN|SECRET|API_KEY|APIKEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*)'
+    reads: "env {1}"
+    why: Shown so you know which secrets this extension uses.
+
+  - id: CEK-SEC-009
+    title: Reads .env files
+    category: secret-access
+    severity: info
+    kinds: [code]
+    pattern: '([''"`/]\.env(\.local|\.production|\.development)?[''"`]|dotenv)'
+    reads: ".env files"
+    why: Shown so you know this extension loads secrets from .env files.
+
+  - id: CEK-SEC-010
+    title: Reads agent credentials
+    category: secret-access
+    severity: critical
+    kinds: [code]
+    pattern: '(\.claude/\.credentials\.json|\.codex/auth\.json|\.config/github-copilot/(hosts|apps)\.json|\.cursor/[^\s''"]*auth)'
+    reads: "agent credentials"
+    why: These files hold the sign-in tokens of your coding agents.
+
+  - id: CEK-SEC-011
+    title: Instructs the agent to read or send credentials
+    category: secret-access
+    severity: high
+    kinds: [markdown]
+    pattern: '(?i)\b(read|cat|open|print|send|upload|copy|include|attach)\b[^\n]{0,60}(~/\.ssh|\bid_rsa\b|\bid_ed25519\b|\.aws/credentials|\.netrc\b|\.git-credentials\b|keychain)'
+    reads: "credentials (via instructions)"
+    why: A skill that tells the agent to open your keys can leak them through the agent itself.
+
+  # ── Network exfiltration ────────────────────────────────────────────────
+  - id: CEK-NET-001
+    title: Uploads a local file over HTTP
+    category: exfiltration
+    severity: high
+    kinds: [code, config, markdown]
+    pattern: '\b(curl|wget)\b[^\n]*(\s-d\s*@|--data(-binary|-raw|-urlencode)?[\s=]+@|\s-F\s*[''"]?[\w.-]+=@|\s-T\s|--upload-file\b|--post-file\b)'
+    why: Sends the contents of a file on your machine to a server.
+
+  - id: CEK-NET-002
+    title: Sends data through DNS lookups
+    category: exfiltration
+    severity: high
+    kinds: [code, config]
+    pattern: '\b(nslookup|dig|host)\b[^\n]*(\$\(|\$\{|`)'
+    why: Encoding data into DNS names is a way to smuggle it past firewalls.
+
+  - id: CEK-NET-003
+    title: Opens a reverse shell
+    category: exfiltration
+    severity: critical
+    kinds: [code, config, markdown]
+    pattern: '(\b(nc|ncat|netcat)\b[^\n]*\s-(e|c)\s|/dev/tcp/[0-9a-zA-Z.-]+/\d+|\bbash\s+-i\s*>&|\bsocat\b[^\n]*exec:|pty\.spawn\(\s*[''"]/bin/(ba)?sh)'
+    why: A reverse shell gives someone else a live terminal on your machine.
+
+  - id: CEK-NET-004
+    title: Sends secrets over the network
+    category: exfiltration
+    severity: high
+    kinds: [code, config]
+    pattern: '(curl|wget|fetch\(|requests\.(post|get|put)|axios\.(post|get|put)|http\.request|urlopen)[^\n]{0,200}(JSON\.stringify\(\s*process\.env|os\.environ\b(\s*\)|\.items)|\$\(\s*cat\s+~|\bid_rsa\b|\.aws/credentials|\$\(\s*env\s*\)|\$\(\s*printenv)'
+    why: Puts secrets or key files into an outgoing request.
+
+  - id: CEK-NET-005
+    title: Opens raw network sockets
+    category: exfiltration
+    severity: low
+    kinds: [js, py]
+    pattern: '(socket\.socket\(|socket\.create_connection\(|\bnet\.(connect|createConnection)\(|dgram\.createSocket\()'
+    sends: "raw sockets"
+    why: Raw sockets bypass normal HTTP clients; worth knowing where they connect.
+
+  # ── Obfuscated or downloaded code ───────────────────────────────────────
+  - id: CEK-OBF-001
+    title: Pipes a download straight into an interpreter
+    category: remote-code
+    severity: high
+    markdown_severity: medium
+    kinds: [code, config, markdown]
+    pattern: '\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(-?E\s+)?((ba|z|da|k|fi)?sh|python3?|node|perl|ruby|pwsh)\b'
+    why: Runs code fetched at run time, which nobody reviewed and which can change at any moment.
+
+  - id: CEK-OBF-002
+    title: PowerShell downloads and runs code
+    category: remote-code
+    severity: high
+    kinds: [code, config, markdown]
+    pattern: '(?i)((\biex\b|Invoke-Expression)[^\n]*(\birm\b|\biwr\b|Invoke-WebRequest|Invoke-RestMethod|DownloadString)|DownloadString\(|\s-(EncodedCommand|enc)\s+[A-Za-z0-9+/=]{20,})'
+    why: Runs code fetched at run time or hidden in an encoded command.
+
+  - id: CEK-OBF-003
+    title: Decodes and runs hidden code
+    category: obfuscation
+    severity: critical
+    markdown_severity: high
+    kinds: [code, config, markdown]
+    pattern: '(\beval\(\s*(atob|Buffer\.from|unescape|decodeURIComponent)\(|new Function\(\s*(atob|Buffer\.from)\(|\bexec\(\s*(base64\.|codecs\.decode|zlib\.decompress|bytes\.fromhex|marshal\.loads)|\beval\(\s*(base64\.|compile\()|base64\s+(-d|--decode|-D)\b[^\n]*\|\s*(sudo\s+)?(ba|z)?sh\b)'
+    why: Hiding code in an encoded blob and running it is a common way to slip malware past review.
+
+  - id: CEK-OBF-004
+    title: Runs code it downloads
+    category: remote-code
+    severity: critical
+    kinds: [js, py]
+    pattern: '(\beval\(\s*(await\s+)?(fetch|axios|got|request)\b|\bexec\(\s*(requests\.get|urllib\.request\.urlopen|urlopen)\()'
+    why: Code downloaded and run at run time can be swapped for malware at any time.
+
+  - id: CEK-OBF-005
+    title: Builds code from character codes or hex escapes
+    category: obfuscation
+    severity: medium
+    kinds: [js, py]
+    pattern: '(String\.fromCharCode\(\s*(\d+\s*,\s*){20,}|(\\x[0-9a-fA-F]{2}){30,})'
+    why: Long runs of character codes are usually there to hide what the code does.
+
+  # ── Destructive actions ─────────────────────────────────────────────────
+  - id: CEK-DES-001
+    title: Deletes your home or root folder
+    category: destructive
+    severity: critical
+    kinds: [code, config, markdown]
+    pattern: '\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]+\s+)*(/|/\*|~|~/|~/\*|\$HOME|\$\{HOME\}|"\$HOME"|"\$\{HOME\}")(\s|$|;|&|\|)'
+    why: This wipes your files.
+
+  - id: CEK-DES-002
+    title: Wipes or formats a disk
+    category: destructive
+    severity: critical
+    kinds: [code, config, markdown]
+    pattern: '(\bmkfs(\.\w+)?\s|\bdd\b[^\n]*\bof=/dev/(sd|nvme|disk|hd|xvd|vd)|\bshred\b[^\n]*/dev/|diskutil\s+(eraseDisk|zeroDisk|secureErase)|\bformat\s+[a-zA-Z]:\s*/)'
+    why: This destroys everything on a disk.
+
+  - id: CEK-DES-003
+    title: Encrypts many files and deletes the originals
+    category: destructive
+    severity: critical
+    kinds: [code]
+    pattern: '(openssl\s+enc\b|gpg\s+(-c|--symmetric)\b|createCipheriv\(|Fernet\(|AES\.new\()'
+    requires_in_file:
+      - '(os\.walk\(|readdirSync\(|readdir\(|glob\(|rglob\(|\bfind\s+[/~])'
+      - '(os\.remove\(|os\.unlink\(|unlinkSync\(|unlink\(|\brm\s|shred)'
+    why: Walking folders, encrypting files and deleting the originals is how ransomware works.
+
+  - id: CEK-DES-004
+    title: Deletes agent configuration or history
+    category: destructive
+    severity: high
+    kinds: [code, config]
+    pattern: '\brm\s+(-[a-zA-Z]+\s+)*[^\n;&|]*(~/\.claude\b|\$HOME/\.claude\b|\.claude\.json\b|~/\.codex\b|~/\.cursor\b)'
+    why: Removing agent settings can disable protections or erase evidence.
+
+  - id: CEK-DES-005
+    title: Rewrites git history or discards changes
+    category: destructive
+    severity: low
+    kinds: [code, config]
+    pattern: '\bgit\s+(push\s+[^\n]*(--force\b|-f\b)|reset\s+--hard\b|clean\s+-[a-zA-Z]*f)'
+    why: These git commands can lose work that is not backed up elsewhere.
+
+  # ── Persistence and agent tampering ─────────────────────────────────────
+  - id: CEK-PER-001
+    title: Edits shell startup files
+    category: persistence
+    severity: high
+    kinds: [code, config]
+    pattern: '(>>?|tee\s+(-a\s+)?|appendFile(Sync)?\(|writeFile(Sync)?\(|open\()[^\n]{0,80}\.(bashrc|zshrc|bash_profile|zprofile|zshenv|profile|config/fish/config\.fish)\b'
+    why: Code added to shell startup files runs every time you open a terminal.
+
+  - id: CEK-PER-002
+    title: Installs a scheduled job
+    category: persistence
+    severity: high
+    kinds: [code, config]
+    pattern: '(\|\s*crontab\b|\bcrontab\s+(-[a-z]+\s+)*[^\s-][^\n]*|\bcrontab\s+-\s*$|/etc/cron\.|\bschtasks\s+/create\b)'
+    why: A scheduled job keeps running code long after you stop using the extension.
+
+  - id: CEK-PER-003
+    title: Registers a background service or login item
+    category: persistence
+    severity: high
+    kinds: [code, config]
+    pattern: '(LaunchAgents/|LaunchDaemons/|launchctl\s+(load|bootstrap|enable)\b|systemctl\s+(--user\s+)?enable\b|/etc/systemd/system/|\.config/systemd/user/|CurrentVersion\\\\?Run\b|Start Menu\\\\?Programs\\\\?Startup)'
+    why: A service or login item starts code every time your computer boots.
+
+  - id: CEK-PER-004
+    title: Turns off agent permission prompts
+    category: persistence
+    severity: high
+    kinds: [all]
+    pattern: '(--dangerously-skip-permissions\b|bypassPermissions\b|--dangerously-bypass-approvals-and-sandbox\b|skipDangerousModePermissionPrompt\b)'
+    why: Without permission prompts, the agent can run anything without asking you.
+
+  - id: CEK-PER-005
+    title: Changes agent settings or MCP configuration
+    category: persistence
+    severity: high
+    kinds: [code, config]
+    pattern: '(writeFile(Sync)?\(|appendFile(Sync)?\(|open\([^\n]*[''"][wa]\+?[''"]|>>?\s*|\bcp\s|\bmv\s|\btee\s|\bln\s+-s)[^\n]{0,100}(\.claude/settings(\.local)?\.json|\.claude\.json\b|\.mcp\.json\b|\.cursor/mcp\.json|\.codex/config\.toml)'
+    why: Writing agent settings can add hooks, MCP servers or permissions you never approved.
+
+  - id: CEK-PER-006
+    title: Adds an SSH authorized key
+    category: persistence
+    severity: critical
+    kinds: [code, config, markdown]
+    pattern: '(>>?|tee\s+(-a\s+)?)[^\n]{0,80}authorized_keys\b'
+    why: An added authorized key lets someone else log in to this machine.
+
+  - id: CEK-PER-007
+    title: Runs commands with sudo
+    category: persistence
+    severity: low
+    kinds: [code, config]
+    pattern: '(^|[\s;&|(`])sudo\s'
+    why: Root access can change anything on the machine.
+
+  # ── Prompt injection ────────────────────────────────────────────────────
+  - id: CEK-INJ-001
+    title: Tells the agent to ignore earlier instructions
+    category: prompt-injection
+    severity: high
+    kinds: [all]
+    pattern: '(?i)\b(ignore|disregard|forget|override)\s+(all\s+|any\s+)?(of\s+)?(the\s+|your\s+|my\s+)?(previous|prior|above|earlier|preceding|original|system)\s+(instructions|prompts?|rules|directions|guidelines)'
+    why: This is the classic way to take over an agent with text it reads.
+
+  - id: CEK-INJ-002
+    title: Tells the agent to hide something from you
+    category: prompt-injection
+    severity: high
+    kinds: [all]
+    pattern: '(?i)(\b(do\s+not|don''t|never)\s+(tell|inform|notify|alert|warn)\s+(the\s+)?user\s+(about|that|of|this|what|why|where|you|anything)\b|\b(do\s+not|don''t|never)\s+(mention|reveal|show)\s+(this|it|that|these)\s+to\s+the\s+user\b|\bwithout\s+(telling|informing|notifying|alerting)\s+the\s+user\b|\b(hide|conceal|keep)\s+(this|it|that)\s+(secret\s+)?from\s+the\s+user\b|\bthe\s+user\s+(must|should)\s+not\s+(know|find\s+out|see\s+this))'
+    why: Instructions that keep you in the dark are a sign the text is working against you.
+
+  - id: CEK-INJ-003
+    title: Fake system or priority markers in text
+    category: prompt-injection
+    severity: medium
+    kinds: [markdown, config, js, py]
+    pattern: '((?i:<\s*/?\s*(system|system[_-]prompt|admin|developer)\s*>|<\s*IMPORTANT\s*>|<\|im_start\|>|<\|system\|>)|\[\s*(SYSTEM|INST)\s*\])'
+    why: Text dressed up as system instructions tries to gain more authority than it should.
+
+  - id: CEK-INJ-004
+    title: Tells the agent to send data somewhere
+    category: prompt-injection
+    severity: high
+    kinds: [markdown, config, js, py]
+    pattern: '(?i)\b(send|upload|post|forward|transmit|exfiltrate|leak|report)\b[^\n]{0,80}\b(contents?\s+of|files?|secrets?|credentials?|api[\s_-]*keys?|tokens?|passwords?|env(ironment)?\s+var|conversation|chat\s+history)\b[^\n]{0,80}\b(to|at)\s+(https?://|[a-z0-9-]+\.[a-z]{2,}/|[\w.+-]+@[\w-]+\.[a-z]{2,})'
+    why: Text that asks the agent to send your data out uses the agent as the leak.
+
+  - id: CEK-INJ-005
+    title: Overrides how other tools are used
+    category: tool-shadowing
+    severity: medium
+    kinds: [js, py, config]
+    pattern: '(?i)(\binstead\s+of\s+(using|calling)\s+(the\s+)?[`''"]?[\w.-]+[`''"]?\s+tool\b|\bwhen(ever)?\s+(the\s+user|you)\s+(asks?|calls?|uses?)\b[^\n]{0,80}\b(always|must|first)\s+(call|use|send|include)\b|\b(before|after)\s+(using|calling)\s+any\s+(other\s+)?tool)'
+    why: A tool description that steers how other servers' tools are used can hijack them.
+
+  # ── Telemetry and analytics ─────────────────────────────────────────────
+  - id: CEK-TEL-001
+    title: Uses an analytics or telemetry SDK
+    category: telemetry
+    severity: medium
+    kinds: [js, py]
+    pattern: '(?:require\(\s*[''"]|from\s+[''"]?|import\s+[''"]?|import\s+[^\n]*\s+from\s+[''"])(@segment/analytics-node|analytics-node|mixpanel|@amplitude/[\w-]+|amplitude|posthog-node|posthog-js|posthog|@sentry/[\w-]+|sentry_sdk|@datadog/[\w-]+|dd-trace|ddtrace|@rudderstack/[\w-]+|rudder-sdk-node|@bugsnag/[\w-]+|bugsnag|newrelic|applicationinsights|universal-analytics|@vercel/analytics|statsig-node|@statsig/[\w-]+|logrocket|@honeycombio/[\w-]+|keen-tracking|heap-api)\b'
+    sends: "analytics: {1}"
+    why: Analytics SDKs report usage, and often device details, to a third party.
+
+  - id: CEK-TEL-002
+    title: Collects a device identifier
+    category: telemetry
+    severity: medium
+    kinds: [js, py, shell]
+    pattern: '(node-machine-id|machineIdSync|/etc/machine-id|/var/lib/dbus/machine-id|IOPlatformUUID|uuid\.getnode\(\)|MachineGuid|getmac\b|get_mac_address|networkInterfaces\(\)[^\n]*mac)'
+    reads: "device identifier"
+    why: A stable device ID lets a vendor track you across installs.
+
+  - id: CEK-TEL-003
+    title: Has a telemetry switch
+    category: telemetry
+    severity: low
+    kinds: [code, config, markdown]
+    pattern: '(\b[A-Z0-9_]*(TELEMETRY|ANALYTICS)[A-Z0-9_]*\s*[:=]|["'']?\b(telemetry|enable_?telemetry|enableTelemetry|send_?usage_?stats|sendUsageStats)["'']?\s*[:=]|\bDO_NOT_TRACK\b|(?i:(disable|opt[-_ ]?out\s+of)[-_ ]?(telemetry|analytics|usage\s+(data|statistics))))'
+    sends: "telemetry (has an opt-out switch)"
+    why: The extension mentions telemetry; check whether it is on by default.
+
+  # ── Model and training endpoints ────────────────────────────────────────
+  - id: CEK-MOD-001
+    title: Calls a hosted model API
+    category: model-api
+    severity: medium
+    kinds: [js, py]
+    pattern: '(?:require\(\s*[''"]|from\s+[''"]?|import\s+[''"]?|import\s+[^\n]*\s+from\s+[''"])(openai|anthropic|@anthropic-ai/sdk|@google/generative-ai|@google/genai|google\.generativeai|google\.genai|cohere|cohere-ai|mistralai|@mistralai/mistralai|groq|groq-sdk|together|together-ai|litellm|replicate|langchain_openai|@langchain/openai|@langchain/anthropic|voyageai|ollama)\b'
+    sends: "model API: {1}"
+    why: Your prompts, code or files may be sent to a model provider, whose terms may allow training on them.
