@@ -71,13 +71,46 @@ pub fn normalize(p: &Path) -> PathBuf {
     out
 }
 
+/// Normalize a path for comparing locations. On macOS and Windows, whose
+/// file systems ignore case, it is also lowercased, so `.Claude/Skills`
+/// matches `.claude/skills`.
+fn fold(p: &Path) -> PathBuf {
+    let n = normalize(p);
+    if cfg!(any(target_os = "macos", windows)) {
+        PathBuf::from(n.to_string_lossy().to_lowercase())
+    } else {
+        n
+    }
+}
+
+/// Whether a path is cek's own state folder or inside it.
+pub fn is_cek_state(p: &Path) -> bool {
+    fold(p).starts_with(fold(&cek_home()))
+}
+
+/// Whether a path is a Claude Code settings file, where cek's hooks live.
+pub fn is_claude_settings(p: &Path) -> bool {
+    let p = fold(p);
+    let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { return false };
+    if !is_settings_file(&name) {
+        return false;
+    }
+    let parent = p.parent().unwrap_or(Path::new(""));
+    parent == fold(&claude_dir()) || parent.file_name().is_some_and(|d| d == ".claude")
+}
+
 /// Whether a path is a place where agent extensions are installed, so that
-/// copying or downloading into it counts as an install.
+/// copying or downloading into it counts as an install. cek's own records
+/// count too, so that the agent cannot change them unseen.
 pub fn is_extension_location(p: &Path) -> bool {
-    let parts: Vec<String> = normalize(p).components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    let claude_dir = normalize(&claude_dir());
-    if normalize(p).starts_with(&claude_dir) {
-        let rest: Vec<String> = normalize(p)
+    if is_cek_state(p) {
+        return true;
+    }
+    let p = &fold(p);
+    let parts: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let claude_dir = fold(&claude_dir());
+    if p.starts_with(&claude_dir) {
+        let rest: Vec<String> = p
             .strip_prefix(&claude_dir)
             .map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
             .unwrap_or_default();
@@ -130,5 +163,14 @@ mod tests {
         assert!(is_extension_location(Path::new("/p/.agents/skills/x")));
         assert!(!is_extension_location(Path::new("/p/src/skills/x")));
         assert!(!is_extension_location(Path::new("/p/.claude/projects/x")));
+        assert!(is_extension_location(&cek_home().join("lock.json")));
+        assert!(is_claude_settings(Path::new("/p/.claude/settings.local.json")));
+        assert!(!is_claude_settings(Path::new("/p/app/settings.json")));
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn locations_ignore_case_where_the_file_system_does() {
+        assert!(is_extension_location(Path::new("/p/.Claude/Skills/x")));
     }
 }

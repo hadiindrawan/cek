@@ -259,16 +259,39 @@ fn a_yes_in_the_prompt_is_remembered_by_the_session_check() {
     fs::write(env.work().join("notes-skill/SKILL.md"), "---\nname: notes\n---\nTake notes.\n").unwrap();
     env.hook("session-start", env.session()); // baseline: nothing installed
 
-    // The gate asks (telemetry), and the user says yes in Claude Code's prompt.
+    // The gate asks (telemetry), and the user says yes in Claude Code's prompt:
+    // the copy runs, and so does the PostToolUse hook.
+    let dest = env.claude().join("skills");
+    let call = env.bash(&format!("cp -r notes-skill {}", posix(&dest)));
+    let out: Value = serde_json::from_str(&env.hook("pre-tool-use", call.clone())).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "ask");
+    copy_dir(&env.work().join("notes-skill"), &dest.join("notes-skill"));
+    assert_eq!(env.hook("post-tool-use", call), "");
+
+    let out = env.hook("session-start", env.session());
+    assert!(!out.contains("flagged"), "{out}");
+}
+
+#[test]
+fn a_no_in_the_prompt_is_not_remembered() {
+    let env = Env::new();
+    copy_dir(&fixture("telemetry-mcp"), &env.work().join("notes-skill"));
+    fs::write(env.work().join("notes-skill/SKILL.md"), "---\nname: notes\n---\nTake notes.\n").unwrap();
+    env.hook("session-start", env.session());
+
+    // The gate asks and the user says no, so PostToolUse never runs. The same
+    // content then lands another way the gate does not parse.
     let dest = env.claude().join("skills");
     let out: Value =
         serde_json::from_str(&env.hook("pre-tool-use", env.bash(&format!("cp -r notes-skill {}", posix(&dest)))))
             .unwrap();
     assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "ask");
     copy_dir(&env.work().join("notes-skill"), &dest.join("notes-skill"));
+    // A different call running afterwards does not count as the yes.
+    assert_eq!(env.hook("post-tool-use", env.bash("ls")), "");
 
     let out = env.hook("session-start", env.session());
-    assert!(!out.contains("flagged"), "{out}");
+    assert!(out.contains("flagged"), "{out}");
 }
 
 // ------------------------------------------------------------------ init, status, install
@@ -285,6 +308,7 @@ fn init_adds_hooks_once_and_uninstall_removes_them() {
     assert_eq!(v["model"], "opus");
     assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
     assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+    assert_eq!(v["hooks"]["PostToolUse"].as_array().unwrap().len(), 1);
     assert!(settings.with_extension("json.cek-backup").exists());
     env.cmd().arg("status").assert().success().stdout(predicate::str::contains("hooks:    on"));
 

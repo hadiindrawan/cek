@@ -10,6 +10,7 @@ use serde_json::{json, Map, Value};
 /// The tools whose calls can install an extension.
 pub const PRE_TOOL_MATCHER: &str = "Bash|Write|Edit|MultiEdit";
 const PRE_TOOL_ARGS: &str = "hook pre-tool-use";
+const POST_TOOL_ARGS: &str = "hook post-tool-use";
 const SESSION_ARGS: &str = "hook session-start";
 
 /// The command line Claude Code runs for a hook.
@@ -26,7 +27,23 @@ fn is_ours(command: &str) -> bool {
             name == "cek" || name == "cek.exe"
         })
     };
-    ours(PRE_TOOL_ARGS) || ours(SESSION_ARGS)
+    ours(PRE_TOOL_ARGS) || ours(POST_TOOL_ARGS) || ours(SESSION_ARGS)
+}
+
+/// How many of cek's hooks a settings value holds.
+pub fn cek_hook_count(settings: &Value) -> usize {
+    settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|h| h.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|h| h.get("command").and_then(Value::as_str))
+        .filter(|c| is_ours(c))
+        .count()
 }
 
 /// Remove cek's hooks from settings. Returns how many were removed.
@@ -73,6 +90,14 @@ pub fn add_hooks(settings: &mut Value, exe: &Path, extra_args: &str) -> Result<(
     )?;
     push_group(
         hooks,
+        "PostToolUse",
+        json!({
+            "matcher": PRE_TOOL_MATCHER,
+            "hooks": [{"type": "command", "command": hook_command(exe, &args(POST_TOOL_ARGS)), "timeout": 30}],
+        }),
+    )?;
+    push_group(
+        hooks,
         "SessionStart",
         json!({
             "hooks": [{"type": "command", "command": hook_command(exe, &args(SESSION_ARGS)), "timeout": 120}],
@@ -92,7 +117,7 @@ fn push_group(hooks: &mut Map<String, Value>, event: &str, group: Value) -> Resu
     }
 }
 
-/// Whether both of cek's hooks are present.
+/// Whether all of cek's hooks are present.
 pub fn hooks_installed(settings: &Value) -> bool {
     let has = |event: &str, args: &str| {
         settings
@@ -105,7 +130,7 @@ pub fn hooks_installed(settings: &Value) -> bool {
             .filter_map(|h| h.get("command").and_then(Value::as_str))
             .any(|c| is_ours(c) && c.contains(args))
     };
-    has("PreToolUse", PRE_TOOL_ARGS) && has("SessionStart", SESSION_ARGS)
+    has("PreToolUse", PRE_TOOL_ARGS) && has("PostToolUse", POST_TOOL_ARGS) && has("SessionStart", SESSION_ARGS)
 }
 
 /// Read a settings file; a missing file reads as `{}`.
@@ -158,10 +183,12 @@ mod tests {
         assert_eq!(pre[1]["hooks"][0]["command"], "'/new place/cek' hook pre-tool-use");
         assert!(hooks_installed(&s));
 
-        assert_eq!(remove_hooks(&mut s), 2);
+        assert_eq!(cek_hook_count(&s), 3);
+        assert_eq!(remove_hooks(&mut s), 3);
         assert!(!hooks_installed(&s));
         assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
         assert!(s["hooks"].get("SessionStart").is_none());
+        assert!(s["hooks"].get("PostToolUse").is_none());
         assert_eq!(s["model"], "x");
     }
 

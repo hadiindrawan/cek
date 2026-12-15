@@ -116,6 +116,7 @@ enum Cmd {
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum HookEvent {
     PreToolUse,
+    PostToolUse,
     SessionStart,
 }
 
@@ -240,6 +241,7 @@ fn run_hook(event: HookEvent, policy: PolicyArgs) -> u8 {
         let lock_path = lock::default_path();
         match event {
             HookEvent::PreToolUse => Ok(hook::pre_tool_use(&input, &policy, &opts, &lock_path)),
+            HookEvent::PostToolUse => hook::post_tool_use(&input, &lock_path).map(|()| None),
             HookEvent::SessionStart => hook::session_start(&input, &policy, &opts, &lock_path),
         }
     })();

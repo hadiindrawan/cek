@@ -72,10 +72,14 @@ Rules with severity **info** only add to the data label and never produce a find
 | CEK-INS-001 | Runs a command when installed (package scripts) | install-execution | low |
 | CEK-INS-002 | Registers agent hooks | install-execution | low |
 | CEK-RMT-001 | MCP server downloads its code when it starts | remote-code | low |
-| CEK-SCN-001 | File too large to scan | unscanned | low |
+| CEK-SCN-001 | File too large to scan | unscanned | medium for text, low for media and data |
 | CEK-SCN-002 | Archive that cek does not unpack | unscanned | medium |
-| CEK-SCN-003 | Bundled dependency folder skipped (use --deep) | unscanned | low |
+| CEK-SCN-003 | Bundled dependency folder skipped (use --deep) | unscanned | medium; low in an MCP server's own package |
 | CEK-SCN-004 | Too many files, scan stopped early | unscanned | medium |
 | CEK-SCN-005 | Links to a file outside the extension | unscanned | high |
+| CEK-SCN-006 | A file or folder could not be read | unscanned | medium |
+| CEK-SCN-007 | Text file named like an image, font or lock file (scanned as text) | obfuscation | medium |
+| CEK-GIT-001 | Git setting that runs a command (`fsmonitor`, `hooksPath`, `!` aliases, filters) | persistence | high |
+| CEK-GIT-002 | Active git hook inside the extension | persistence | medium |
 
 Destinations come from [`rules/destinations.yaml`](../rules/destinations.yaml): known exfiltration drop boxes, analytics services and model APIs, plus hosts that are never worth reporting (documentation sites, schema URLs, localhost).

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use walkdir::WalkDir;
 
+use crate::finding::Severity;
 use crate::fingerprint;
 use crate::mcp::{self, McpServer};
 use crate::paths;
@@ -156,9 +157,16 @@ impl Extension {
             let text = serde_json::to_string_pretty(c).unwrap_or_default();
             report.absorb(scan::scan_text("settings.json", &text));
         }
+        // A server's package folder holds its dependencies by design, so
+        // skipping them is only noted; in a skill or plugin they are asked about.
+        let mut opts = opts.clone();
+        if self.kind == Kind::Mcp {
+            opts.dependency_severity = Severity::Low;
+        }
         for dir in self.code_dirs() {
-            if let Ok(r) = scan::scan_path(&dir, opts) {
-                report.absorb(r);
+            match scan::scan_path(&dir, &opts) {
+                Ok(r) => report.absorb(r),
+                Err(e) => report.findings.push(scan::unreadable_finding(&dir.display().to_string(), &e)),
             }
         }
         report.target = self.id.clone();

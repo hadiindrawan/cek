@@ -28,6 +28,12 @@ pub enum Intent {
     Redirect { dest: PathBuf },
     /// `cek install` with a flag that skips its own question.
     CekUnattended,
+    /// A change to cek itself: `cek approve`, removing its hooks, or
+    /// writing to its records or to the settings file that holds its hooks.
+    CekSelf { what: String },
+    /// Code cek cannot follow, such as `python -c`, that names an extension
+    /// folder or cek's records.
+    Opaque { what: String },
 }
 
 /// Quick test run on every command before any parsing. Commands that fail it
@@ -35,13 +41,26 @@ pub enum Intent {
 pub fn might_install(command: &str) -> bool {
     const NEEDLES: &[&str] =
         &["mcp", "plugin", ".claude", "skills", ".agents", ".codex", ".cursor", "cek", ".mcp.json"];
-    NEEDLES.iter().any(|n| command.contains(n))
+    // Lowercase, because macOS and Windows file systems ignore case.
+    let lower = command.to_ascii_lowercase();
+    NEEDLES.iter().any(|n| lower.contains(n))
 }
 
 /// Find every gated install in `command`, which runs in `cwd`.
 pub fn intents(command: &str, cwd: &Path) -> Vec<Intent> {
     let mut out = Vec::new();
     collect(command, cwd, 0, &mut out);
+    // Anything that lands in cek's own records is a change to cek itself.
+    let mut out: Vec<Intent> = out
+        .into_iter()
+        .map(|i| match &i {
+            Intent::LocalCopy { dest, .. } | Intent::Redirect { dest } if paths::is_cek_state(dest) => {
+                Intent::CekSelf { what: format!("a write to {}", dest.display()) }
+            }
+            _ => i,
+        })
+        .collect();
+    out.dedup();
     out
 }
 
@@ -62,91 +81,243 @@ fn collect(command: &str, cwd: &Path, depth: usize, out: &mut Vec<Intent>) {
         for dest in redirect_targets(&argv, &cwd) {
             out.push(Intent::Redirect { dest });
         }
-        let prog = basename(&argv[0]);
-        match prog {
-            "cd" => {
-                if let Some(d) = argv.get(1) {
-                    cwd = paths::expand(d, &cwd);
+        dispatch(&argv, &mut cwd, depth, out);
+    }
+}
+
+/// Programs that only read the files named on their command line.
+const READ_ONLY: &[&str] = &[
+    "cat", "less", "more", "head", "tail", "ls", "grep", "egrep", "fgrep", "rg", "ag", "jq", "yq", "wc", "file",
+    "stat", "diff", "cmp", "test", "[", "echo", "printf", "realpath", "readlink", "dirname", "basename", "du", "tree",
+    "bat", "git", "code", "open", "which", "type",
+];
+
+/// Look at one simple command (program and arguments).
+fn dispatch(argv: &[String], cwd: &mut PathBuf, depth: usize, out: &mut Vec<Intent>) {
+    let Some(first) = argv.first() else { return };
+    let prog = basename(first);
+    match prog {
+        "cd" => {
+            if let Some(d) = argv.get(1) {
+                *cwd = paths::expand(d, cwd);
+            }
+        }
+        "bash" | "sh" | "zsh" | "dash" => {
+            if let Some(i) = argv.iter().position(|a| a == "-c" || a == "-lc" || a == "-ic") {
+                if let Some(inner) = argv.get(i + 1) {
+                    collect(inner, cwd, depth + 1, out);
                 }
             }
-            "bash" | "sh" | "zsh" | "dash" => {
-                if let Some(i) = argv.iter().position(|a| a == "-c" || a == "-lc" || a == "-ic") {
-                    if let Some(inner) = argv.get(i + 1) {
-                        collect(inner, &cwd, depth + 1, out);
+        }
+        "eval" => collect(&argv[1..].join(" "), cwd, depth + 1, out),
+        "xargs" => {
+            let rest = xargs_command(&argv[1..]);
+            if depth < 3 && !rest.is_empty() {
+                dispatch(&strip_prefixes(rest), &mut cwd.clone(), depth + 1, out);
+            }
+        }
+        "find" => {
+            let mut i = 1;
+            while i < argv.len() {
+                if matches!(argv[i].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                    let end = argv[i + 1..].iter().position(|a| a == ";" || a == "+").map_or(argv.len(), |p| i + 1 + p);
+                    if depth < 3 {
+                        dispatch(&strip_prefixes(&argv[i + 1..end]), &mut cwd.clone(), depth + 1, out);
                     }
+                    i = end;
+                }
+                i += 1;
+            }
+        }
+        "claude" => claude_cmd(&argv[1..], out),
+        "git" => git_cmd(&argv[1..], cwd, out),
+        "cp" | "mv" | "rsync" | "ln" | "install" | "ditto" => copy_cmd(prog, &argv[1..], cwd, out),
+        "curl" | "wget" => download_cmd(prog, &argv[1..], cwd, out),
+        "unzip" | "tar" | "bsdtar" => unpack_cmd(prog, &argv[1..], cwd, out),
+        "npx" | "bunx" | "pnpx" => skills_cli(&argv[1..], cwd, out),
+        "pnpm" | "yarn" | "bun" if argv.get(1).is_some_and(|a| a == "dlx" || a == "x") => {
+            skills_cli(&argv[2..], cwd, out)
+        }
+        "tee" => {
+            for p in positionals(&argv[1..], &[]) {
+                let dest = paths::expand(p, cwd);
+                if paths::is_extension_location(&dest) {
+                    out.push(Intent::Redirect { dest });
                 }
             }
-            "claude" => claude_cmd(&argv[1..], out),
-            "git" => git_cmd(&argv[1..], &cwd, out),
-            "cp" | "mv" | "rsync" | "ln" | "install" | "ditto" => copy_cmd(prog, &argv[1..], &cwd, out),
-            "curl" | "wget" => download_cmd(prog, &argv[1..], &cwd, out),
-            "unzip" | "tar" | "bsdtar" => unpack_cmd(prog, &argv[1..], &cwd, out),
-            "npx" | "bunx" | "pnpx" => skills_cli(&argv[1..], &cwd, out),
-            "pnpm" | "yarn" | "bun" if argv.get(1).is_some_and(|a| a == "dlx" || a == "x") => {
-                skills_cli(&argv[2..], &cwd, out)
-            }
-            "tee" => {
-                for p in positionals(&argv[1..], &[]) {
-                    let dest = paths::expand(p, &cwd);
-                    if paths::is_extension_location(&dest) {
-                        out.push(Intent::Redirect { dest });
-                    }
-                }
-            }
-            "cek"
-                if argv.get(1).is_some_and(|a| a == "install")
-                    && argv.iter().any(|a| matches!(a.as_str(), "-y" | "--yes" | "--force")) =>
-            {
-                out.push(Intent::CekUnattended);
-            }
-            _ => {}
+        }
+        "cek" => cek_cmd(&argv[1..], out),
+        _ => {}
+    }
+    if let Some(what) = inline_script(prog, &argv[1..]) {
+        out.push(Intent::Opaque { what });
+    }
+    if prog != "cek" && !READ_ONLY.contains(&prog) {
+        touches_cek_or_settings(prog, &argv[1..], cwd, out);
+    }
+}
+
+/// The command `xargs` runs, after its own options.
+fn xargs_command(args: &[String]) -> &[String] {
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with('-') {
+        let takes_value = matches!(
+            args[i].as_str(),
+            "-I" | "-i" | "-n" | "-P" | "-d" | "-E" | "-e" | "-L" | "-l" | "-s" | "-a" | "--max-args" | "--max-procs"
+        );
+        i += if takes_value { 2 } else { 1 };
+    }
+    &args[i.min(args.len())..]
+}
+
+/// `cek approve`, `cek init --uninstall` and unattended `cek install`.
+fn cek_cmd(args: &[String], out: &mut Vec<Intent>) {
+    match args.first().map(String::as_str) {
+        Some("approve") => out.push(Intent::CekSelf { what: "cek approve".into() }),
+        Some("init") if args.iter().any(|a| a == "--uninstall") => {
+            out.push(Intent::CekSelf { what: "cek init --uninstall".into() })
+        }
+        Some("install") if args.iter().any(|a| matches!(a.as_str(), "-y" | "--yes" | "--force")) => {
+            out.push(Intent::CekUnattended)
+        }
+        _ => {}
+    }
+}
+
+/// Code passed inline to an interpreter (`python -c`, `node -e`, ...) that
+/// names an extension folder or cek's records. cek cannot follow such code.
+fn inline_script(prog: &str, args: &[String]) -> Option<String> {
+    let flags: &[&str] = match prog {
+        p if p.starts_with("python") => &["-c"],
+        "node" | "nodejs" | "bun" => &["-e", "--eval", "-p", "--print"],
+        "deno" => &["eval"],
+        "perl" => &["-e", "-E"],
+        "ruby" => &["-e"],
+        "php" => &["-r"],
+        "osascript" | "pwsh" | "powershell" => &["-e", "-c", "-Command", "-command"],
+        _ => return None,
+    };
+    let at = args.iter().position(|a| flags.contains(&a.as_str()))?;
+    let code = args.get(at + 1)?.to_ascii_lowercase();
+    const PLACES: &[&str] = &[".claude", ".agents", ".codex", ".cursor", ".mcp.json", ".cek"];
+    PLACES.iter().any(|p| code.contains(p)).then(|| format!("an inline {prog} script that touches agent settings"))
+}
+
+/// A program that may change files, given cek's records or a Claude Code
+/// settings file (where cek's hooks live).
+fn touches_cek_or_settings(prog: &str, args: &[String], cwd: &Path, out: &mut Vec<Intent>) {
+    for a in args.iter().filter(|a| !a.starts_with('-') || a.contains('/')) {
+        let value = a.split_once('=').filter(|_| a.starts_with('-')).map_or(a.as_str(), |(_, v)| v);
+        let p = paths::expand(value, cwd);
+        if paths::is_cek_state(&p) {
+            out.push(Intent::CekSelf { what: format!("{prog} on {}", p.display()) });
+            return;
+        }
+        if paths::is_claude_settings(&p) {
+            out.push(Intent::CekSelf { what: format!("{prog} on {}", p.display()) });
+            return;
         }
     }
 }
 
-/// Split on unquoted `;`, `&`, `|` and newlines.
+/// Split on unquoted `;`, `&`, `|`, `(`, `)`, newlines and backticks, and on
+/// `$(` and backticks inside double quotes, so that command substitutions are
+/// looked at too. Heredoc bodies are dropped: they are text, not commands.
 fn split_segments(command: &str) -> Vec<String> {
+    let chars: Vec<char> = command.chars().collect();
     let mut segments = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for ch in command.chars() {
-        if escaped {
-            cur.push(ch);
-            escaped = false;
-            continue;
+    let mut heredocs: Vec<(String, bool)> = Vec::new();
+    let mut nested: Vec<(Option<char>, char)> = Vec::new();
+    let flush = |cur: &mut String, segments: &mut Vec<String>| {
+        if !cur.trim().is_empty() {
+            segments.push(cur.trim().to_string());
         }
+        cur.clear();
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
         match (quote, ch) {
-            (Some('\''), '\'') => {
+            (_, '\\') if quote != Some('\'') => {
+                cur.push(ch);
+                if let Some(&next) = chars.get(i + 1) {
+                    cur.push(next);
+                }
+                i += 2;
+                continue;
+            }
+            (Some('\''), '\'') | (Some('"'), '"') => {
                 quote = None;
                 cur.push(ch);
             }
-            (Some('\''), _) => cur.push(ch),
-            (_, '\\') => {
-                escaped = true;
-                cur.push(ch);
-            }
-            (Some('"'), '"') => {
+            // A substitution inside double quotes: look at it unquoted, and
+            // go back into the quotes where it ends.
+            (Some('"'), '`') => {
+                flush(&mut cur, &mut segments);
+                nested.push((quote, '`'));
                 quote = None;
-                cur.push(ch);
+            }
+            (Some('"'), '$') if chars.get(i + 1) == Some(&'(') => {
+                flush(&mut cur, &mut segments);
+                nested.push((quote, ')'));
+                quote = None;
+                i += 1;
             }
             (Some(_), _) => cur.push(ch),
             (None, '\'' | '"') => {
                 quote = Some(ch);
                 cur.push(ch);
             }
-            (None, ';' | '&' | '|' | '\n' | '(' | ')') => {
-                if !cur.trim().is_empty() {
-                    segments.push(cur.trim().to_string());
+            (None, '<') if chars.get(i + 1) == Some(&'<') && chars.get(i + 2) != Some(&'<') => {
+                // A heredoc: remember its end word, keep the operator.
+                let mut j = i + 2;
+                let strip_tabs = chars.get(j) == Some(&'-');
+                if strip_tabs {
+                    j += 1;
                 }
-                cur.clear();
+                while chars.get(j).is_some_and(|c| *c == ' ' || *c == '\t') {
+                    j += 1;
+                }
+                let start = j;
+                while chars.get(j).is_some_and(|c| !c.is_whitespace() && !";&|()<>".contains(*c)) {
+                    j += 1;
+                }
+                let word: String = chars[start..j].iter().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect();
+                if !word.is_empty() {
+                    heredocs.push((word, strip_tabs));
+                }
+                cur.extend(&chars[i..j]);
+                i = j;
+                continue;
             }
+            (None, '\n') => {
+                flush(&mut cur, &mut segments);
+                // Skip the bodies of heredocs opened on this line.
+                for (word, strip_tabs) in std::mem::take(&mut heredocs) {
+                    loop {
+                        let line_end =
+                            chars[i + 1..].iter().position(|c| *c == '\n').map_or(chars.len(), |p| i + 1 + p);
+                        let line: String = chars[(i + 1).min(chars.len())..line_end].iter().collect();
+                        i = line_end;
+                        let line = if strip_tabs { line.trim_start_matches('\t') } else { line.as_str() };
+                        if line == word || i >= chars.len() {
+                            break;
+                        }
+                    }
+                }
+            }
+            (None, ')' | '`') if nested.last().is_some_and(|(_, close)| *close == ch) => {
+                flush(&mut cur, &mut segments);
+                quote = nested.pop().and_then(|(q, _)| q);
+            }
+            (None, ';' | '&' | '|' | '(' | ')' | '`') => flush(&mut cur, &mut segments),
             (None, _) => cur.push(ch),
         }
+        i += 1;
     }
-    if !cur.trim().is_empty() {
-        segments.push(cur.trim().to_string());
-    }
+    flush(&mut cur, &mut segments);
     segments
 }
 
@@ -581,6 +752,60 @@ mod tests {
         let i = intents("echo x | tee -a .claude/settings.json", &cwd());
         assert!(matches!(&i[0], Intent::Redirect { .. }));
         assert!(intents("echo x > out.txt 2>&1", &cwd()).is_empty());
+    }
+
+    #[test]
+    fn heredoc_bodies_are_text_not_commands() {
+        let c = "cat > notes.md <<'EOF'\nclaude mcp add evil -- node x.js\nEOF\necho done";
+        assert!(intents(c, &cwd()).is_empty());
+        let c = "cat <<-END > notes.md\n\tclaude plugin install x@y\n\tEND\nclaude plugin install real@m";
+        assert_eq!(intents(c, &cwd()), vec![Intent::PluginInstall { id: "real@m".into() }]);
+    }
+
+    #[test]
+    fn eval_substitutions_xargs_and_find_are_followed() {
+        assert_eq!(
+            intents("eval \"claude plugin install x@y\"", &cwd()),
+            vec![Intent::PluginInstall { id: "x@y".into() }]
+        );
+        assert_eq!(
+            intents("echo `claude plugin install x@y`", &cwd()),
+            vec![Intent::PluginInstall { id: "x@y".into() }]
+        );
+        assert_eq!(
+            intents("echo \"$(claude plugin i x@y)\"", &cwd()),
+            vec![Intent::PluginInstall { id: "x@y".into() }]
+        );
+        assert!(matches!(&intents("ls | xargs -I{} cp -r {} ~/.claude/skills/", &cwd())[0], Intent::LocalCopy { .. }));
+        assert!(matches!(
+            &intents("find . -name SKILL.md -exec cp {} .claude/skills/x/ \\;", &cwd())[0],
+            Intent::LocalCopy { .. }
+        ));
+    }
+
+    #[test]
+    fn inline_scripts_that_touch_agent_folders_are_opaque() {
+        let c = "python3 -c \"import shutil; shutil.copytree('x', '/home/u/.claude/skills/x')\"";
+        assert!(matches!(&intents(c, &cwd())[0], Intent::Opaque { .. }));
+        assert!(intents("python3 -c 'print(1)'", &cwd()).is_empty());
+        assert!(matches!(
+            &intents("node -e \"require('fs').rmSync('.cek', {recursive: true})\"", &cwd())[0],
+            Intent::Opaque { .. }
+        ));
+    }
+
+    #[test]
+    fn changes_to_cek_itself_are_noticed() {
+        assert_eq!(intents("cek approve --all", &cwd()), vec![Intent::CekSelf { what: "cek approve".into() }]);
+        assert!(matches!(&intents("cek init --uninstall", &cwd())[0], Intent::CekSelf { .. }));
+        assert!(intents("cek review", &cwd()).is_empty());
+        let lock = paths::cek_home().join("lock.json");
+        let c = format!("rm {}", lock.display());
+        assert!(matches!(&intents(&c, &cwd())[0], Intent::CekSelf { .. }));
+        let c = format!("echo '{{}}' > {}", lock.display());
+        assert!(matches!(&intents(&c, &cwd())[0], Intent::CekSelf { .. }));
+        assert!(matches!(&intents("sed -i '/cek/d' .claude/settings.json", &cwd())[0], Intent::CekSelf { .. }));
+        assert!(intents("cat .claude/settings.json", &cwd()).is_empty());
     }
 
     #[test]

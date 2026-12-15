@@ -46,7 +46,7 @@ Then turn on the hooks for Claude Code:
 cek init
 ```
 
-`cek init` adds two hooks to `~/.claude/settings.json` (it keeps a backup next to it), and records what you have installed today as a starting point. Start a new Claude Code session for the hooks to take effect. `cek init --uninstall` removes them again.
+`cek init` adds three hooks to `~/.claude/settings.json` (it keeps a backup next to it), and records what you have installed today as a starting point. Start a new Claude Code session for the hooks to take effect. `cek init --uninstall` removes them again.
 
 ## How it works
 
@@ -56,6 +56,7 @@ cek covers installs in three ways.
 |---|---|
 | The agent runs an install command, such as `claude mcp add`, `claude plugin install`, `cp -r ./skill ~/.claude/skills/`, `git clone … .claude/skills/x` | The **PreToolUse hook** reads the command, scans what it would install, and then stays quiet, adds a short note, asks you, or blocks it. |
 | The agent writes into an extension location, such as a `SKILL.md`, `.mcp.json` or `settings.json` | The same hook scans the new content. For edits it judges only what the change adds. |
+| The agent tries to change cek itself: `cek approve`, `cek init --uninstall`, its records in `~/.cek`, or a settings change that removes cek's hooks or sets `disableAllHooks` | The same hook asks you. Only you should approve installs or turn cek off. |
 | You install something another way (another terminal, a GUI, a sync) | The **SessionStart hook** compares what is installed with cek's lockfile, scans anything new or changed, and tells you and the agent about anything flagged. |
 
 You can also install through cek directly, which scans before anything is copied:
@@ -83,7 +84,7 @@ Change the thresholds with `--ask-at` and `--block-at` (for example `cek scan --
 
 The lockfile (`~/.cek/lock.json`) keeps each extension's data label. When an update adds a new place it reads or a new destination it sends data to, cek flags the update even when nothing in it is severe on its own. That is how a trusted extension quietly turning into a data collector gets noticed.
 
-When you say yes to an install in Claude Code's prompt, cek remembers that answer for that exact content for 7 days, so the session check does not ask you twice.
+When you say yes to an install in Claude Code's prompt, cek remembers that answer for that exact content for 7 days, so the session check does not ask you twice. It records the yes in a small **PostToolUse hook**, which Claude Code runs only when the command actually ran. If you say no, nothing is remembered, and the same content arriving another way is flagged at the next session start.
 
 ## What it looks for
 
@@ -139,11 +140,13 @@ cek never makes a network call. It reads files, writes its lockfile in `~/.cek` 
 
 cek is a fast first line of defence, not a guarantee. Know where it stops:
 
+- **It reads commands, but cannot run them in its head.** The gate follows `;`, `&&`, `|`, `bash -c`, `eval`, `$(…)` and backticks, `xargs`, `find -exec`, `cd`, redirects and `tee`, and it skips heredoc bodies, which are text. It cannot follow what a script file does when run (`python install.py`, `./setup.sh`, `make`), paths built at run time (`cp "$DIR" …`, globs it cannot expand), or aliases and shell functions. Inline code (`python -c`, `node -e`, `perl -e` and similar) that names an extension folder or `~/.cek` is not followed either; cek asks you about it instead. The session check catches what lands this way at the next session start.
 - **It reads patterns, not meaning.** The rules are regular expressions plus a few structural checks. Determined attackers can write code that slips past them, and some honest code will be flagged. Read the findings before you decide.
 - **Code fetched at run time is not scanned until it is on disk.** An MCP server started with `npx some-package` downloads the package when it starts. cek scans the copy in the npm cache once it exists; before that it asks you instead of guessing.
 - **Remote plugins and remote MCP servers.** A plugin hosted in a git repository is downloaded during `claude plugin install`, so the hook cannot read it first. `cek install plugin` checks it right after the download and removes it if you say no, before any of its hooks have run. A remote (HTTP) MCP server's code is never visible to anyone but its host.
 - **The session check runs when a session starts.** Something installed outside the agent during a session is checked at the next start.
 - **Claude Code first.** The hooks are written for Claude Code. `cek scan` works on any folder, including Codex and Cursor extensions.
+- **Unreadable means ask.** A file cek cannot open, a text file over the size limit (2 MiB), a bundled `node_modules` or virtualenv folder in a skill or plugin, an archive, or a text file named like an image or font is not treated as clean: cek asks you. Real media and package lockfiles are skipped quietly, and so is git's own bookkeeping inside `.git`; git hooks and `.git/config` are read.
 - **No suppression comments.** A file cannot mark itself as safe. Accepting something is always your decision, through `cek approve` or the permission prompt.
 
 ## Configuration

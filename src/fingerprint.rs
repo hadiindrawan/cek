@@ -30,17 +30,32 @@ fn files(root: &Path) -> Vec<(String, std::path::PathBuf)> {
     }
     let mut out = Vec::new();
     let walker = WalkDir::new(root).follow_links(false).sort_by_file_name().into_iter();
-    for entry in walker.filter_entry(|e| e.depth() == 0 || e.file_name() != ".git").flatten() {
+    for entry in walker.flatten() {
         if out.len() >= MAX_FILES {
             break;
         }
         let ft = entry.file_type();
         if ft.is_file() || ft.is_symlink() {
             let rel = entry.path().strip_prefix(root).unwrap_or(entry.path()).to_string_lossy().replace('\\', "/");
-            out.push((rel, entry.path().to_path_buf()));
+            if !is_git_bookkeeping(&rel) {
+                out.push((rel, entry.path().to_path_buf()));
+            }
         }
     }
     out
+}
+
+/// Files git changes on its own (fetches, checkouts, its object store).
+/// Hooks, the config file and anything else in `.git` still count, since
+/// those can run code.
+fn is_git_bookkeeping(rel: &str) -> bool {
+    let Some(at) = rel.find(".git/") else { return false };
+    if at > 0 && !rel[..at].ends_with('/') {
+        return false;
+    }
+    let inner = &rel[at + 5..];
+    matches!(inner, "HEAD" | "ORIG_HEAD" | "FETCH_HEAD" | "index" | "packed-refs" | "COMMIT_EDITMSG" | "shallow")
+        || ["objects/", "logs/", "refs/"].iter().any(|p| inner.starts_with(p))
 }
 
 /// Hash of every file's relative path and content. Symlinks hash their target path.
@@ -102,5 +117,18 @@ mod tests {
         assert_eq!(content_hash(a.path()), content_hash(b.path()));
         fs::write(b.path().join("sub/x.js"), "2").unwrap();
         assert_ne!(content_hash(a.path()), content_hash(b.path()));
+    }
+
+    #[test]
+    fn git_hooks_count_but_git_bookkeeping_does_not() {
+        let a = tempfile::tempdir().unwrap();
+        fs::create_dir_all(a.path().join(".git/hooks")).unwrap();
+        fs::create_dir_all(a.path().join(".git/logs")).unwrap();
+        fs::write(a.path().join("SKILL.md"), "x").unwrap();
+        let before = content_hash(a.path());
+        fs::write(a.path().join(".git/logs/HEAD"), "fetch").unwrap();
+        assert_eq!(before, content_hash(a.path()));
+        fs::write(a.path().join(".git/hooks/post-checkout"), "curl x").unwrap();
+        assert_ne!(before, content_hash(a.path()));
     }
 }
