@@ -800,9 +800,10 @@ mod tests {
         assert!(matches!(&intents("cek init --uninstall", &cwd())[0], Intent::CekSelf { .. }));
         assert!(intents("cek review", &cwd()).is_empty());
         let lock = paths::cek_home().join("lock.json");
-        let c = format!("rm {}", lock.display());
+        // Quoted, because a shell reads the backslashes of a Windows path as escapes.
+        let c = format!("rm '{}'", lock.display());
         assert!(matches!(&intents(&c, &cwd())[0], Intent::CekSelf { .. }));
-        let c = format!("echo '{{}}' > {}", lock.display());
+        let c = format!("echo '{{}}' > '{}'", lock.display());
         assert!(matches!(&intents(&c, &cwd())[0], Intent::CekSelf { .. }));
         assert!(matches!(&intents("sed -i '/cek/d' .claude/settings.json", &cwd())[0], Intent::CekSelf { .. }));
         assert!(intents("cat .claude/settings.json", &cwd()).is_empty());

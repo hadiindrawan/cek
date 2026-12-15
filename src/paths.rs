@@ -46,6 +46,8 @@ pub fn expand(p: &str, cwd: &Path) -> PathBuf {
         home.join(rest)
     } else if let Some(rest) = p.strip_prefix("$HOME/").or_else(|| p.strip_prefix("${HOME}/")) {
         home.join(rest)
+    } else if let Some(win) = git_bash_drive(p) {
+        PathBuf::from(win)
     } else {
         PathBuf::from(p)
     };
@@ -54,6 +56,20 @@ pub fn expand(p: &str, cwd: &Path) -> PathBuf {
     } else {
         cwd.join(expanded)
     }
+}
+
+/// On Windows, Claude Code runs commands in Git Bash, where `C:\Users` is
+/// written `/c/Users`. Turn that form back into a drive path.
+fn git_bash_drive(p: &str) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let b = p.as_bytes();
+    let drive = *b.get(1)?;
+    if b[0] != b'/' || !drive.is_ascii_alphabetic() || b.get(2).is_some_and(|&c| c != b'/') {
+        return None;
+    }
+    Some(format!("{}:/{}", drive.to_ascii_uppercase() as char, p.get(3..).unwrap_or("")))
 }
 
 /// Clean up `.` and `..` without touching the file system.
@@ -166,6 +182,20 @@ mod tests {
         assert!(is_extension_location(&cek_home().join("lock.json")));
         assert!(is_claude_settings(Path::new("/p/.claude/settings.local.json")));
         assert!(!is_claude_settings(Path::new("/p/app/settings.json")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_bash_drive_paths_are_read_as_windows_paths() {
+        let p = expand("/c/Users/x/.claude/skills/y", Path::new("C:/work"));
+        assert_eq!(p, PathBuf::from("C:/Users/x/.claude/skills/y"));
+        assert!(expand("/cache/x", Path::new("C:/work")).ends_with("cache/x"));
+    }
+
+    #[test]
+    fn git_bash_drive_paths_are_left_alone_off_windows() {
+        assert_eq!(git_bash_drive("/c/Users"), if cfg!(windows) { Some("C:/Users".into()) } else { None });
+        assert_eq!(git_bash_drive("/cache"), None);
     }
 
     #[cfg(any(target_os = "macos", windows))]
