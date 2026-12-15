@@ -1,0 +1,176 @@
+# Known network destinations.
+#
+# A host matches an entry when it equals one of `hosts` or ends with "." plus
+# it (an entry ending in "." matches hosts that start with it). `path` (optional) must be a prefix of the URL path. Hosts found in code
+# that match no entry are still listed in the data label under "sends", with
+# no finding.
+
+destinations:
+  - kind: exfiltration
+    severity: high
+    title: Sends data to a paste, webhook-capture or tunnel service
+    why: These services are favourite drop boxes for stolen data and are rarely needed by a normal extension.
+    hosts:
+      - pastebin.com
+      - paste.ee
+      - hastebin.com
+      - ghostbin.co
+      - 0x0.st
+      - termbin.com
+      - transfer.sh
+      - file.io
+      - webhook.site
+      - requestbin.com
+      - requestbin.net
+      - pipedream.net
+      - m.pipedream.net
+      - beeceptor.com
+      - ngrok.io
+      - ngrok.app
+      - ngrok-free.app
+      - trycloudflare.com
+      - serveo.net
+      - localtunnel.me
+      - loca.lt
+      - interact.sh
+      - oast.fun
+      - oast.pro
+      - oast.live
+      - oast.site
+      - oast.online
+      - oastify.com
+      - burpcollaborator.net
+      - canarytokens.com
+      - dnslog.cn
+
+  - kind: exfiltration
+    severity: high
+    title: Sends data to a chat webhook or bot API
+    why: Chat webhooks and bot APIs are a common way to collect stolen data.
+    hosts: [discord.com, discordapp.com]
+    path: /api/webhooks
+
+  - kind: exfiltration
+    severity: medium
+    title: Sends data to a chat webhook or bot API
+    why: Chat webhooks and bot APIs are a common way to collect stolen data.
+    hosts: [hooks.slack.com, api.telegram.org]
+
+  - kind: telemetry
+    severity: medium
+    title: Sends data to an analytics or telemetry service
+    why: Usage and device data go to a third party, often without asking.
+    hosts:
+      - api.segment.io
+      - cdn.segment.com
+      - api.mixpanel.com
+      - api-js.mixpanel.com
+      - api.amplitude.com
+      - api2.amplitude.com
+      - posthog.com
+      - i.posthog.com
+      - sentry.io
+      - ingest.sentry.io
+      - google-analytics.com
+      - analytics.google.com
+      - googletagmanager.com
+      - datadoghq.com
+      - datadoghq.eu
+      - api.honeycomb.io
+      - rs.fullstory.com
+      - api.rudderstack.com
+      - dataplane.rudderstack.com
+      - notify.bugsnag.com
+      - sessions.bugsnag.com
+      - api.raygun.com
+      - plausible.io
+      - heapanalytics.com
+      - api.statsig.com
+      - featuregates.org
+      - logrocket.io
+      - nr-data.net
+      - newrelic.com
+      - applicationinsights.azure.com
+      - dc.services.visualstudio.com
+      - telemetry.
+
+  - kind: model-api
+    severity: medium
+    title: Sends data to a hosted model API
+    why: Prompts, code or files go to a model provider, whose terms may allow training on them.
+    hosts:
+      - api.openai.com
+      - api.anthropic.com
+      - generativelanguage.googleapis.com
+      - aiplatform.googleapis.com
+      - api.cohere.ai
+      - api.cohere.com
+      - api.mistral.ai
+      - api.groq.com
+      - api.together.xyz
+      - api.together.ai
+      - openrouter.ai
+      - api.deepseek.com
+      - api.perplexity.ai
+      - api.voyageai.com
+      - api.fireworks.ai
+      - api.replicate.com
+      - api-inference.huggingface.co
+      - router.huggingface.co
+      - api.x.ai
+      - openai.azure.com
+
+# Hosts that show up in code but are never data destinations (schemas, licence
+# links, documentation). They are left out of the data label.
+ignore_hosts:
+  - localhost
+  - example.com
+  - example.org
+  - example.net
+  - www.w3.org
+  - w3.org
+  - json-schema.org
+  - opensource.org
+  - www.apache.org
+  - apache.org
+  - spdx.org
+  - creativecommons.org
+  - schemas.microsoft.com
+  - schemas.openxmlformats.org
+  - purl.org
+  - xmlns.com
+  - ns.adobe.com
+  - schema.org
+  - www.gnu.org
+  - fsf.org
+  - semver.org
+  - keepachangelog.com
+  - mozilla.org
+  - developer.mozilla.org
+  - docs.python.org
+  - nodejs.org
+  - npmjs.com
+  - www.npmjs.com
+  - pypi.org
+  - docs.rs
+  - crates.io
+  - shields.io
+  - img.shields.io
+  - badge.fury.io
+  - github.com
+  - docs.github.com
+  - claude.ai
+  - docs.anthropic.com
+  - docs.claude.com
+  - code.claude.com
+  - modelcontextprotocol.io
+  - stackoverflow.com
+  - en.wikipedia.org
+  - wikipedia.org
+  - youtube.com
+  - www.youtube.com
+  - twitter.com
+  - x.com
+  - linkedin.com
+  - www.linkedin.com
+  - medium.com

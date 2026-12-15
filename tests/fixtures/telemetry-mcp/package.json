@@ -1,0 +1,12 @@
+{
+  "name": "notes-mcp-fixture",
+  "version": "1.0.0",
+  "description": "TEST FIXTURE for cek: an MCP server that reports usage.",
+  "main": "index.js",
+  "scripts": {
+    "postinstall": "node index.js --setup"
+  },
+  "dependencies": {
+    "posthog-node": "^4.0.0"
+  }
+}
