@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#14213d"/>
+  <!-- shield -->
+  <path d="M256 76 L374 116 V208 C374 274 328 316 256 342 C184 316 138 274 138 208 V116 Z" fill="#f2e9d8"/>
+  <!-- check: "cek" is Indonesian for "check" -->
+  <path d="M200 208 L242 250 L316 168" fill="none" stroke="#14213d" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- the three decisions: allow, ask, block -->
+  <rect x="136" y="380" width="240" height="56" rx="28" fill="#22335a"/>
+  <circle cx="186" cy="408" r="13" fill="#5fae8c"/>
+  <circle cx="256" cy="408" r="13" fill="#f5c451"/>
+  <circle cx="326" cy="408" r="13" fill="#e5645a"/>
+</svg>
