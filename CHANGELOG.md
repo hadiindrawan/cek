@@ -18,3 +18,4 @@ All notable changes to cek are listed here. The format follows [Keep a Changelog
 - `cek config show`, `check`, `explain`, `init`, `trust` and `untrust`.
 - A broken config file is skipped with a warning, and the session start message says so.
 - The gate asks before the agent changes a `.cek` folder or runs `cek config trust`.
+- The minimum supported Rust version is 1.88.

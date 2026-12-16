@@ -34,7 +34,7 @@ cek checks them at the moment that matters: right before they are installed, aut
 
 ## Install
 
-cek is a single Rust binary. Until release builds are published, build it from source (Rust 1.85 or newer):
+cek is a single Rust binary. Until release builds are published, build it from source (Rust 1.88 or newer):
 
 ```bash
 cargo install --git https://github.com/hadiindrawan/cek

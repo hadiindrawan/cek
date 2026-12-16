@@ -2,7 +2,7 @@
 name = "cek"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Offline install gate for AI agent extensions: scans skills, plugins and MCP servers before they are installed."
 license = "MIT"
 authors = ["Hadi Indrawan"]
@@ -19,7 +19,7 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
-sha2 = "0.10"
+sha2 = "0.11"
 shell-words = "1"
 tempfile = "3"
 walkdir = "3"
