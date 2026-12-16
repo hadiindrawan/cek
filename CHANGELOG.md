@@ -14,3 +14,4 @@ All notable changes to cek are listed here. The format follows [Keep a Changelog
 - Claude Code SessionStart hook and lockfile that flag new extensions and updates that add new reads or destinations.
 - `cek init`, `cek status`, `cek review`, `cek approve`.
 - `cek install skill|plugin|mcp` with a scan before the install.
+- The minimum supported Rust version is 1.88.

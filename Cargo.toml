@@ -2,7 +2,7 @@
 name = "cek"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Offline install gate for AI agent extensions: scans skills, plugins and MCP servers before they are installed."
 license = "MIT"
 authors = ["Hadi Indrawan"]
