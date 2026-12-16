@@ -411,3 +411,91 @@ fn install_mcp_and_local_plugins_scan_then_call_claude() {
         serde_json::from_str(&env.hook("pre-tool-use", env.bash("claude plugin install helper@m"))).unwrap();
     assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
 }
+
+// ------------------------------------------------------------------ config
+
+fn project_config(env: &Env, yaml: &str) -> PathBuf {
+    fs::create_dir_all(env.work().join(".git")).unwrap();
+    let dir = env.work().join(".cek");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.yaml");
+    fs::write(&path, yaml).unwrap();
+    path
+}
+
+#[test]
+fn config_files_set_the_install_thresholds() {
+    let env = Env::new();
+    let scan = |env: &Env| env.cmd().arg("scan").arg(fixture("telemetry-mcp")).output().unwrap().status.code();
+    assert_eq!(scan(&env), Some(1));
+
+    fs::write(env.path("cek/config.yaml"), "install:\n  ask_at: critical\n").unwrap();
+    assert_eq!(scan(&env), Some(0), "the user config loosens");
+    // A flag still wins.
+    env.cmd().args(["scan", "--ask-at", "medium"]).arg(fixture("telemetry-mcp")).assert().code(1);
+    fs::remove_file(env.path("cek/config.yaml")).unwrap();
+
+    let path = project_config(&env, "install:\n  ask_at: critical\n");
+    assert_eq!(scan(&env), Some(1), "an untrusted project config can't loosen");
+    env.cmd().args(["config", "trust"]).assert().success();
+    assert_eq!(scan(&env), Some(0), "a trusted one can");
+    fs::write(&path, "install:\n  ask_at: critical\n  block_at: critical\n").unwrap();
+    assert_eq!(scan(&env), Some(1), "changing the file drops the trust");
+    env.cmd().args(["config", "untrust"]).assert().success().stdout(predicate::str::contains("no longer trusted"));
+
+    project_config(&env, "install:\n  block_at: medium\n");
+    assert_eq!(scan(&env), Some(2), "an untrusted project config can tighten");
+}
+
+#[test]
+fn a_broken_config_falls_back_and_says_so() {
+    let env = Env::new();
+    fs::write(env.path("cek/config.yaml"), "install:\n  ask_at: critical\n  colour: red\n").unwrap();
+    env.cmd()
+        .arg("scan")
+        .arg(fixture("telemetry-mcp"))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("could not use"));
+    env.cmd().args(["config", "check"]).assert().code(1).stdout(predicate::str::contains("colour"));
+    let out: Value = serde_json::from_str(&env.hook("session-start", env.session())).unwrap();
+    assert!(out["systemMessage"].as_str().unwrap().contains("could not use"), "{out}");
+}
+
+#[test]
+fn gate_asks_before_the_agent_changes_cek_config() {
+    let env = Env::new();
+    let path = project_config(&env, "guard:\n  enabled: true\n");
+    let write = json!({"tool_name": "Write", "cwd": env.work(),
+        "tool_input": {"file_path": path, "content": "guard:\n  enabled: false\n"}});
+    let out: Value = serde_json::from_str(&env.hook("pre-tool-use", write)).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "ask");
+    for cmd in ["rm .cek/config.yaml", "cek config trust", "mv .cek/config.yaml /tmp/x"] {
+        let out: Value = serde_json::from_str(&env.hook("pre-tool-use", env.bash(cmd))).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "ask", "{cmd}");
+    }
+    assert_eq!(env.hook("pre-tool-use", env.bash("cek config show")), "");
+}
+
+#[test]
+fn config_init_show_check_and_explain() {
+    let env = Env::new();
+    env.cmd().args(["config", "init"]).assert().success();
+    assert!(env.path("cek/config.yaml").is_file());
+    env.cmd().args(["config", "init"]).assert().code(3).stderr(predicate::str::contains("already exists"));
+    env.cmd().args(["config", "check"]).assert().success().stdout(predicate::str::contains("ok"));
+
+    fs::write(env.path("cek/config.yaml"), "guard:\n  rules:\n    CEK-CMD-040: warn\n").unwrap();
+    project_config(&env, "guard:\n  rules:\n    CEK-CMD-040: off\n  safe_paths: [\"~\"]\n");
+    env.cmd()
+        .args(["config", "show"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not trusted").and(predicate::str::contains("guard.safe_paths")));
+    env.cmd()
+        .args(["config", "explain", "CEK-CMD-040", "--pack", "git"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ignored").and(predicate::str::contains("result: warn")));
+    env.cmd().args(["config", "explain", "CEK-CMD-040", "--pack", "nope"]).assert().code(3);
+}

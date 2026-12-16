@@ -14,4 +14,8 @@ All notable changes to cek are listed here. The format follows [Keep a Changelog
 - Claude Code SessionStart hook and lockfile that flag new extensions and updates that add new reads or destinations.
 - `cek init`, `cek status`, `cek review`, `cek approve`.
 - `cek install skill|plugin|mcp` with a scan before the install.
+- Config files: `~/.cek/config.yaml` and a project's `.cek/config.yaml`. They set the install thresholds now and hold the command guard's settings for later releases. A project's file can only tighten settings until you run `cek config trust`.
+- `cek config show`, `check`, `explain`, `init`, `trust` and `untrust`.
+- A broken config file is skipped with a warning, and the session start message says so.
+- The gate asks before the agent changes a `.cek` folder or runs `cek config trust`.
 - The minimum supported Rust version is 1.88.

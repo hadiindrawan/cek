@@ -116,6 +116,7 @@ cek scan --format label ./my-skill > DATA-LABEL.md
 | `cek review [name]` | Show the findings for extensions the session check flagged. |
 | `cek approve <name>` | Accept a flagged extension as it is now. `--all` for everything. |
 | `cek install skill\|plugin\|mcp …` | Install with a scan first. `--yes` accepts installs that need review, `--force` installs even blocked ones. |
+| `cek config show\|check\|explain\|init\|trust\|untrust` | Read, check and set up cek's config file. See [docs/config.md](docs/config.md). |
 | `cek hook pre-tool-use\|session-start` | What the hooks run. Reads Claude Code's hook JSON on standard input. |
 
 ### In CI
@@ -151,9 +152,11 @@ cek is a fast first line of defence, not a guarantee. Know where it stops:
 
 ## Configuration
 
+cek reads an optional YAML file, `~/.cek/config.yaml`, and one in your project at `.cek/config.yaml`. Today it sets the install thresholds (`install.ask_at` and `install.block_at`); the command guard settings are read and checked now and take effect as the guard lands. A project's file can only make settings stricter until you run `cek config trust` in your own terminal, so a cloned repository cannot switch cek off. `cek config init` writes a starter file where every line is commented out. The full reference is in [docs/config.md](docs/config.md).
+
 | Variable | Default | Meaning |
 |---|---|---|
-| `CEK_HOME` | `~/.cek` | Where the lockfile lives. |
+| `CEK_HOME` | `~/.cek` | Where the lockfile, the trust list and your config file live. |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's config folder, if you moved it. |
 | `NO_COLOR` | unset | Turn off colours in terminal output. |
 
