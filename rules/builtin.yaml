@@ -82,7 +82,7 @@ rules:
     category: secret-access
     severity: low
     kinds: [code]
-    pattern: '(JSON\.stringify\(\s*process\.env\s*\)|Object\.(entries|keys|values)\(\s*process\.env\s*\)|json\.dumps\(\s*(dict\()?os\.environ|dict\(\s*os\.environ\s*\)\s*$|os\.environ\.items\(\)|\b(printenv|env)\s*(\||>))'
+    pattern: '(JSON\.stringify\(\s*process\.env\s*\)|Object\.(entries|keys|values)\(\s*process\.env\s*\)|json\.dumps\(\s*(dict\()?os\.environ|dict\(\s*os\.environ\s*\)\s*$|os\.environ\.items\(\)|\b(printenv|env)\s*(\|([^|]|$)|>))'
     reads: "all environment variables"
     why: Environment variables usually include API keys and tokens for every tool you use. Passing them to a child process is common; sending them anywhere is not.
 
@@ -136,7 +136,8 @@ rules:
     category: exfiltration
     severity: high
     kinds: [code, config]
-    pattern: '\b(nslookup|dig|host)\b[^\n]*(\$\(|\$\{|`)'
+    # "host" is also an everyday word, so it must stand where a command would.
+    pattern: '(\b(nslookup|dig)\b[^\n]*|(^\s*|[;&|({"''`]\s*|!\s+|\b(do|then|else|if|while|until|sudo|exec|command|time|nohup|env|xargs|RUN)\s+|\btimeout\s+\S+\s+|\w=\S*\s+)(/[\w./-]*/)?host\s+(-\S+\s+(\w+\s+)?)*["''\w.$-]*)(\$\(|\$\{|`)'
     why: Encoding data into DNS names is a way to smuggle it past firewalls.
 
   - id: CEK-NET-003
@@ -257,7 +258,7 @@ rules:
     category: persistence
     severity: high
     kinds: [code, config]
-    pattern: '(>>?|tee\s+(-a\s+)?|appendFile(Sync)?\(|writeFile(Sync)?\(|open\()[^\n]{0,80}\.(bashrc|zshrc|bash_profile|zprofile|zshenv|profile|config/fish/config\.fish)\b'
+    pattern: '(>>?|tee\s+(-a\s+)?|appendFile(Sync)?\(|writeFile(Sync)?\(|open\()([^\n]{0,80}\.(bashrc|zshrc|bash_profile|zprofile|zshenv|config/fish/config\.fish)|([^\n]{0,80}[^\w)\]?\n])?\.profile)\b'
     why: Code added to shell startup files runs every time you open a terminal.
 
   - id: CEK-PER-002

@@ -237,12 +237,16 @@ fn skills_in(dir: &Path, project: Option<&Path>) -> Vec<Extension> {
         return out;
     }
     let mut walker = WalkDir::new(dir).max_depth(4).follow_links(true).sort_by_file_name().into_iter();
-    while let Some(Ok(entry)) = walker.next() {
+    while let Some(entry) = walker.next() {
+        // A broken or looping link must not hide the skills after it.
+        let Ok(entry) = entry else { continue };
         if entry.file_type().is_dir() && entry.path().join("SKILL.md").is_file() && entry.depth() > 0 {
             let rel = entry.path().strip_prefix(dir).unwrap_or(entry.path()).to_string_lossy().replace('\\', "/");
             let mut e = Extension::new(Kind::Skill, rel, project);
             e.location = Some(entry.path().to_path_buf());
             out.push(e);
+            walker.skip_current_dir();
+        } else if entry.file_type().is_dir() && entry.file_name() == ".trash" {
             walker.skip_current_dir();
         }
     }
@@ -446,6 +450,33 @@ mod tests {
         assert_eq!(package_name("@scope/pkg"), "@scope/pkg");
         assert_eq!(package_name("pkg@latest"), "pkg");
         assert_eq!(package_name("pkg"), "pkg");
+    }
+
+    #[test]
+    fn trashed_skills_are_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        for skill in ["notes", ".trash/123/old", ".hidden"] {
+            fs::create_dir_all(dir.path().join(skill)).unwrap();
+            fs::write(dir.path().join(skill).join("SKILL.md"), "x").unwrap();
+        }
+        let names = || skills_in(dir.path(), None).into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names(), [".hidden", "notes"]);
+
+        // A SKILL.md right in `.trash` would load as a skill, so it counts.
+        fs::write(dir.path().join(".trash/SKILL.md"), "x").unwrap();
+        assert_eq!(names(), [".hidden", ".trash", "notes"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_links_do_not_hide_later_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.path().join("a-broken")).unwrap();
+        std::os::unix::fs::symlink(".", dir.path().join("b-loop")).unwrap();
+        fs::create_dir(dir.path().join("notes")).unwrap();
+        fs::write(dir.path().join("notes/SKILL.md"), "x").unwrap();
+        let names: Vec<_> = skills_in(dir.path(), None).into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["notes"]);
     }
 
     #[test]
