@@ -1,6 +1,6 @@
 # cek v2 plan: a configurable guard for destructive agent commands
 
-Status: draft for review. Nothing here is built yet.
+Status: decisions made on 2026-12-16 (see the end). Nothing here is built yet.
 
 ## Summary
 
@@ -28,7 +28,7 @@ What cek v2 adds over running dcg next to cek:
 4. **Self-protection is already there.** v1 asks before the agent changes cek, its records or the hooks. v2 config gets the same protection.
 5. **MIT, offline, single binary,** same as v1.
 
-The honest alternative is to recommend dcg and keep cek about extensions. That is decision 1 below.
+The alternative was to recommend dcg and keep cek about extensions. Decision 1 below settles it: cek builds its own guard.
 
 ## Goals and non-goals
 
@@ -303,15 +303,15 @@ Each milestone is one PR, reviewed and merged before the next starts.
 4. **Beyond the shell.** MCP tool inputs, inline code and script following, audit mode and the optional log.
 5. **Hardening and release prep.** Benign and evasion corpora at full size, performance checks, `docs/config.md`, README section, CHANGELOG. Version 0.2.0. Publishing stays with Hadi, as in v1.
 
-## Open decisions
+## Decisions
 
-My pick is listed first in each.
+Hadi chose these on 2026-12-16.
 
-1. **Build it in cek, or point people to dcg?** Pick: build it in cek, focused on the ransomware path and sharing v1's parser, config and self-protection. dcg is broader; cek's case is one tool, MIT, with backups and access on by default.
-2. **Config format.** Pick: YAML, matching the rule files and the existing dependency. Alternative: TOML, more usual for Rust tools and harder to get wrong by indentation.
-3. **How strict the defaults are.** Pick: block only unrecoverable and almost never intended commands (wiping disks, deleting backups or snapshots, turning off audit logs, deleting keys, deleting `/` or `~`, force-pushing protected branches); ask for the rest. Alternative: ask for everything and let users raise to block.
-4. **Project config power.** Pick: tighten-only unless you run `cek config trust`. Alternative: trust the project file fully, which is simpler but lets a poisoned repository switch rules off.
-5. **Which packs are on by default.** Pick: all packs on, mostly at ask, since the fast path keeps the cost near zero and the backup and access packs are the point. Alternative: core packs on and the rest opt-in, like dcg.
-6. **MCP database tools in v2.** Pick: yes, in milestone 4. Alternative: leave MCP for a later version and keep v2 shell-only.
+1. **Build or adopt:** build the guard in cek, focused on the ransomware path and sharing v1's parser, config and self-protection, rather than pointing people to dcg.
+2. **Config format:** YAML, matching the rule files and the existing `serde_yaml_ng` dependency.
+3. **Default strictness:** block only unrecoverable and almost never intended commands (wiping disks, deleting backups or snapshots, turning off audit logs, deleting keys, deleting `/` or `~`, force-pushing protected branches); ask for the rest.
+4. **Project config:** tighten-only unless the user runs `cek config trust` from their terminal.
+5. **Packs:** all packs on by default, mostly at ask.
+6. **MCP database tools:** covered in v2, in milestone 4.
 
-Smaller choices with a default already picked, easy to change later: production patterns (`*prod*`, `*production*`, `live`, `*-prd`), audit log off by default, scripts followed by default, no in-agent override that skips a question.
+Smaller choices kept at their defaults, easy to change later: production patterns (`*prod*`, `*production*`, `live`, `*-prd`), audit log off by default, scripts followed by default, no in-agent override that skips a question.
