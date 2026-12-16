@@ -4,6 +4,10 @@ All notable changes to cek are listed here. The format follows [Keep a Changelog
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
+The first release.
+
 ### Added
 
 - `cek scan` with text, JSON, SARIF and markdown data label output.
@@ -19,3 +23,7 @@ All notable changes to cek are listed here. The format follows [Keep a Changelog
 - A broken config file is skipped with a warning, and the session start message says so.
 - The gate asks before the agent changes a `.cek` folder or runs `cek config trust`.
 - The minimum supported Rust version is 1.88.
+- Release builds for macOS (Apple silicon and Intel), Linux (x86-64) and Windows (x86-64), with checksums.
+
+[Unreleased]: https://github.com/hadiindrawan/cek/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hadiindrawan/cek/releases/tag/v0.1.0

@@ -68,10 +68,28 @@ cek never answers "allow" on Claude Code's behalf: when it has nothing to object
 
 ## Install
 
-cek is a single Rust binary. Until release builds are published, build it from source (Rust 1.88 or newer):
+cek is a single binary. Download it from the [latest release](https://github.com/hadiindrawan/cek/releases/latest):
+
+| Platform | File |
+| --- | --- |
+| macOS, Apple silicon | `cek-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `cek-x86_64-apple-darwin.tar.gz` |
+| Linux, x86-64 | `cek-x86_64-unknown-linux-musl.tar.gz` |
+| Windows, x86-64 | `cek-x86_64-pc-windows-msvc.tar.gz` |
+
+For example, on a Mac with Apple silicon:
 
 ```bash
-cargo install --git https://github.com/hadiindrawan/cek
+mkdir -p ~/.local/bin
+curl -fL https://github.com/hadiindrawan/cek/releases/latest/download/cek-aarch64-apple-darwin.tar.gz | tar xz -C ~/.local/bin cek
+```
+
+Make sure the folder is on your `PATH`. Each release also has a `SHA256SUMS` file to check the download against.
+
+Or build it from source, with Rust 1.88 or newer:
+
+```bash
+cargo install --locked --git https://github.com/hadiindrawan/cek --tag v0.1.0
 ```
 
 Then turn on the hooks for Claude Code:
