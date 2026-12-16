@@ -128,6 +128,10 @@ pub fn skill(
     if !source.starts_with(&base) {
         bail!("--path must stay inside the source");
     }
+    // A link in the source could still lead out of it.
+    if subpath.is_some() && source.exists() && !fs::canonicalize(&source)?.starts_with(fs::canonicalize(&base)?) {
+        bail!("--path must stay inside the source");
+    }
     if !source.join("SKILL.md").is_file() {
         bail!("{} has no SKILL.md; point at the skill's folder (for a repo, use --path)", source.display());
     }
@@ -414,5 +418,32 @@ mod tests {
         assert!(dst.join("sub/a.txt").is_file());
         assert!(!dst.join(".git").exists());
         assert!(!dst.join("leak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subpath_links_cannot_leave_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["outside", "repo/real", "project"] {
+            fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        fs::write(dir.path().join("outside/SKILL.md"), "x").unwrap();
+        fs::write(dir.path().join("repo/real/SKILL.md"), "x").unwrap();
+        let repo = dir.path().join("repo");
+        std::os::unix::fs::symlink("../outside", repo.join("out")).unwrap();
+        std::os::unix::fs::symlink("real", repo.join("in")).unwrap();
+        let project = dir.path().join("project");
+        let opts = Options {
+            yes: true,
+            force: false,
+            policy: Policy::default(),
+            scan: ScanOptions::default(),
+            lock_path: dir.path().join("lock.json"),
+            color: false,
+        };
+        let install = |sub| skill(repo.to_str().unwrap(), Some(sub), None, Some(&project), &opts);
+        assert!(install("out").unwrap_err().to_string().contains("--path must stay inside"));
+        assert!(!project.join(".claude/skills/out").exists());
+        assert_eq!(install("in").unwrap(), INSTALLED);
     }
 }
