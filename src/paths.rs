@@ -99,9 +99,11 @@ fn fold(p: &Path) -> PathBuf {
     }
 }
 
-/// Whether a path is cek's own state folder or inside it.
+/// Whether a path is cek's own state folder or inside it, or a project's
+/// `.cek` folder, which holds that project's cek config.
 pub fn is_cek_state(p: &Path) -> bool {
-    fold(p).starts_with(fold(&cek_home()))
+    let p = fold(p);
+    p.starts_with(fold(&cek_home())) || p.components().any(|c| c.as_os_str() == ".cek")
 }
 
 /// Whether a path is a Claude Code settings file, where cek's hooks live.

@@ -185,7 +185,7 @@ fn item_for_intent(intent: Intent, cmd: &str, cwd: &Path, opts: &ScanOptions) ->
         ),
         Intent::CekSelf { what } => unreadable(
             what,
-            "This changes cek itself: its approvals, its records, or the settings file that holds its hooks. Only you should do that, so cek asks.".into(),
+            "This changes cek itself: its approvals, its records or config, or the settings file that holds its hooks. Only you should do that, so cek asks.".into(),
         ),
         Intent::Opaque { what } => unreadable(
             what,
@@ -360,7 +360,10 @@ fn item_for_file_edit(tool: &str, input: &Value, cwd: &Path) -> Option<Item> {
         }
     };
     let forced = if paths::is_cek_state(&path) {
-        Some((Decision::Ask, "This changes cek's own records. Only you should do that, so cek asks.".to_string()))
+        Some((
+            Decision::Ask,
+            "This changes cek's own records or config. Only you should do that, so cek asks.".to_string(),
+        ))
     } else if paths::is_claude_settings(&path) && turns_cek_off(old_for_check.as_deref(), new_for_check.as_deref()) {
         Some((
             Decision::Ask,

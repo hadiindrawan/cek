@@ -6,6 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
 
+use cek::config::{self, Config, LayerKind, Outcome, ProtectedList, RuleDefault, Setting, Trust};
 use cek::discover;
 use cek::finding::Severity;
 use cek::hook;
@@ -28,21 +29,36 @@ struct Cli {
 
 #[derive(Args, Clone, Copy)]
 struct PolicyArgs {
-    /// Hold installs for a question from this severity up.
-    #[arg(long, value_enum, default_value_t = Severity::Medium)]
-    ask_at: Severity,
-    /// Block installs from this severity up.
-    #[arg(long, value_enum, default_value_t = Severity::Critical)]
-    block_at: Severity,
+    /// Hold installs for a question from this severity up
+    /// (default: from the config file, else medium).
+    #[arg(long, value_enum)]
+    ask_at: Option<Severity>,
+    /// Block installs from this severity up
+    /// (default: from the config file, else critical).
+    #[arg(long, value_enum)]
+    block_at: Option<Severity>,
 }
 
 impl PolicyArgs {
-    fn policy(self) -> Result<Policy> {
-        if self.block_at < self.ask_at {
-            bail!("--block-at must not be lower than --ask-at");
+    fn policy(self, cfg: &Config) -> Result<Policy> {
+        if let (Some(ask), Some(block)) = (self.ask_at, self.block_at) {
+            if block < ask {
+                bail!("--block-at must not be lower than --ask-at");
+            }
         }
-        Ok(Policy { ask_at: self.ask_at, block_at: self.block_at })
+        Ok(cfg.policy(self.ask_at, self.block_at))
     }
+}
+
+/// Load the config that applies in the current folder, and warn on
+/// standard error about files that could not be used.
+fn load_config() -> Config {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| paths::home());
+    let cfg = Config::load(&cwd);
+    if let Some(summary) = cfg.error_summary() {
+        eprintln!("{summary}");
+    }
+    cfg
 }
 
 #[derive(Subcommand)]
@@ -98,6 +114,11 @@ enum Cmd {
         #[arg(long, conflicts_with = "names")]
         all: bool,
     },
+    /// Show, check, explain or trust cek's config files.
+    Config {
+        #[command(subcommand)]
+        what: ConfigCmd,
+    },
     /// Install a skill, plugin or MCP server, with a scan first.
     Install {
         #[command(subcommand)]
@@ -110,6 +131,46 @@ enum Cmd {
         force: bool,
         #[command(flatten)]
         policy: PolicyArgs,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Show the settings in effect here and where each one comes from.
+    Show {
+        /// Look from this folder instead of the current one.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Check every config file that applies here; exits 1 on problems.
+    Check {
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Explain how a guard rule's setting is worked out.
+    Explain {
+        /// The rule id, a guard rule (CEK-CMD-…) or one of your own (USR-…).
+        rule: String,
+        /// The pack the rule belongs to, so pack settings count too.
+        #[arg(long)]
+        pack: Option<String>,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Write a commented starter config (yours, or this project's with --project).
+    Init {
+        #[arg(long)]
+        project: bool,
+    },
+    /// Let this project's config loosen settings, as the file is now.
+    Trust {
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// Stop trusting this project's config.
+    Untrust {
+        #[arg(long)]
+        cwd: Option<PathBuf>,
     },
 }
 
@@ -182,7 +243,7 @@ fn color() -> bool {
 fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Cmd::Scan { path, format, fail_on, deep, policy } => {
-            let policy = policy.policy()?;
+            let policy = policy.policy(&load_config())?;
             let opts = ScanOptions { include_dependencies: deep, ..Default::default() };
             if !path.exists() {
                 bail!("{} does not exist", path.display());
@@ -204,11 +265,12 @@ fn run(cli: Cli) -> Result<u8> {
         Cmd::Status => status(),
         Cmd::Review { name } => review(name.as_deref()),
         Cmd::Approve { names, all } => approve(&names, all),
+        Cmd::Config { what } => config_cmd(what),
         Cmd::Install { what, yes, force, policy } => {
             let opts = install::Options {
                 yes,
                 force,
-                policy: policy.policy()?,
+                policy: policy.policy(&load_config())?,
                 scan: ScanOptions::default(),
                 lock_path: lock::default_path(),
                 color: color(),
@@ -233,16 +295,38 @@ fn run(cli: Cli) -> Result<u8> {
 /// they print a note instead and let Claude Code carry on.
 fn run_hook(event: HookEvent, policy: PolicyArgs) -> u8 {
     let result = (|| -> Result<Option<Value>> {
-        let policy = policy.policy()?;
         let mut raw = String::new();
         std::io::stdin().read_to_string(&mut raw).context("cannot read the hook input")?;
         let input: Value = serde_json::from_str(&raw).context("the hook input is not JSON")?;
+        let cwd = input
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(paths::home);
+        let cfg = Config::load(&cwd);
+        let policy = policy.policy(&cfg)?;
         let opts = ScanOptions::default();
         let lock_path = lock::default_path();
         match event {
             HookEvent::PreToolUse => Ok(hook::pre_tool_use(&input, &policy, &opts, &lock_path)),
             HookEvent::PostToolUse => hook::post_tool_use(&input, &lock_path).map(|()| None),
-            HookEvent::SessionStart => hook::session_start(&input, &policy, &opts, &lock_path),
+            HookEvent::SessionStart => {
+                let out = hook::session_start(&input, &policy, &opts, &lock_path)?;
+                // Say once per session when a config file could not be used.
+                Ok(match (out, cfg.error_summary()) {
+                    (out, None) => out,
+                    (None, Some(note)) => Some(serde_json::json!({ "systemMessage": note })),
+                    (Some(mut out), Some(note)) => {
+                        let msg = match out.get("systemMessage").and_then(Value::as_str) {
+                            Some(m) => format!("{note}\n{m}"),
+                            None => note,
+                        };
+                        out["systemMessage"] = Value::String(msg);
+                        Some(out)
+                    }
+                })
+            }
         }
     })();
     match result {
@@ -290,7 +374,7 @@ fn init(settings: Option<PathBuf>, uninstall: bool, dry_run: bool) -> Result<u8>
     let lock_path = lock::default_path();
     let mut lock = Lock::load(&lock_path)?.unwrap_or_default();
     let exts = discover::discover(None);
-    let checked = lock::check(&mut lock, &exts, None, &Policy::default(), &ScanOptions::default());
+    let checked = lock::check(&mut lock, &exts, None, &load_config().policy(None, None), &ScanOptions::default());
     lock.save(&lock_path)?;
     let flagged = checked.iter().filter(|c| matches!(c.status, Status::Flagged { .. } | Status::StillPending)).count();
     println!("Checked {} installed extensions; {flagged} need review.", checked.len());
@@ -337,13 +421,14 @@ fn review(name: Option<&str>) -> Result<u8> {
     let cwd = std::env::current_dir().ok();
     let installed = discover::discover(cwd.as_deref());
     let color = color();
+    let policy = load_config().policy(None, None);
     for (id, entry) in &pending {
         let snap = entry.pending.as_ref().expect("filtered above");
         match installed.iter().find(|e| &e.id == *id) {
             Some(ext) => {
                 let mut r = ext.scan(&ScanOptions::default());
                 r.target = (*id).clone();
-                print!("{}", report::text(&r, Policy::default().decide(&r), color));
+                print!("{}", report::text(&r, policy.decide(&r), color));
             }
             None => {
                 println!("cek review {id}");
@@ -397,4 +482,195 @@ fn approve(names: &[String], all: bool) -> Result<u8> {
         lock.save(&lock_path)?;
     }
     Ok(0)
+}
+
+fn config_cwd(cwd: Option<PathBuf>) -> Result<PathBuf> {
+    match cwd {
+        Some(c) if c.is_dir() => Ok(c),
+        Some(c) => bail!("{} is not a folder", c.display()),
+        None => Ok(std::env::current_dir()?),
+    }
+}
+
+fn config_cmd(what: ConfigCmd) -> Result<u8> {
+    match what {
+        ConfigCmd::Show { cwd } => {
+            let cfg = Config::load(&config_cwd(cwd)?);
+            print!("{}", show_config(&cfg));
+            Ok(0)
+        }
+        ConfigCmd::Check { cwd } => {
+            let cwd = config_cwd(cwd)?;
+            let cfg = Config::load(&cwd);
+            let mut bad = false;
+            let files = std::iter::once((LayerKind::User, cfg.user_path.clone()))
+                .chain(cfg.project_path.clone().map(|p| (LayerKind::Project, p)));
+            for (kind, path) in files {
+                let name = if kind == LayerKind::User { "user" } else { "project" };
+                if let Some(e) = cfg.errors.iter().find(|e| e.path == path) {
+                    bad = true;
+                    println!("{name}: {}: problems", path.display());
+                    for msg in &e.errors {
+                        println!("  - {msg}");
+                    }
+                } else if let Some(layer) = cfg.layers.iter().find(|l| l.path == path) {
+                    println!("{name}: {}: ok", path.display());
+                    for note in config::ignored(layer) {
+                        println!("  ignored, the project config is not trusted: {note}");
+                    }
+                } else {
+                    println!("{name}: {}: not found (built-in defaults apply)", path.display());
+                }
+            }
+            if cfg.project_path.is_none() {
+                println!("project: no .cek/config.yaml here or above, up to the repository root");
+            }
+            Ok(u8::from(bad))
+        }
+        ConfigCmd::Explain { rule, pack, cwd } => {
+            if let Some(p) = &pack {
+                if !config::PACKS.contains(&p.as_str()) {
+                    bail!("unknown pack {p:?}; known packs: {}", config::PACKS.join(", "));
+                }
+            }
+            let cfg = Config::load(&config_cwd(cwd)?);
+            // Guard rules and their built-in defaults arrive with the guard;
+            // until then, explain from "ask", the guard's usual default.
+            let default = RuleDefault { action: config::Action::Ask, protected: None };
+            let r = cfg.resolve(&rule, pack.as_deref(), default);
+            println!("{rule}{}", pack.as_deref().map(|p| format!(" (pack {p})")).unwrap_or_default());
+            println!("  built-in default: not defined yet; guard rules arrive in a later release, so ask is assumed");
+            for step in r.steps.iter().skip(1) {
+                let note = match step.outcome {
+                    Outcome::Applied => String::new(),
+                    Outcome::IgnoredLooser => {
+                        " (ignored: an untrusted project config can only make rules stricter)".into()
+                    }
+                };
+                println!("  {}: {} = {}{note}", step.source, step.what, step.entry);
+            }
+            let result = match (r.setting, r.protected) {
+                (Setting::Off, _) => "off".to_string(),
+                (s, Some(p)) if Setting::On(p) != s => format!("{s}, protected {p}"),
+                (s, _) => s.to_string(),
+            };
+            println!("  result: {result}");
+            Ok(0)
+        }
+        ConfigCmd::Init { project } => {
+            let path = if project {
+                std::env::current_dir()?.join(config::PROJECT_DIR).join(config::FILE_NAME)
+            } else {
+                config::user_path()
+            };
+            config::write_starter(&path)?;
+            println!("Wrote a starter config to {}. Every line starts commented out.", path.display());
+            Ok(0)
+        }
+        ConfigCmd::Trust { cwd } => {
+            let cwd = config_cwd(cwd)?;
+            let Some(path) = config::find_project(&cwd) else {
+                bail!("no .cek/config.yaml here or above, up to the repository root");
+            };
+            let mut trust = Trust::load()?;
+            trust.trust(&path)?;
+            trust.save()?;
+            println!("Trusted {}. It can now loosen settings, until the file changes.", path.display());
+            Ok(0)
+        }
+        ConfigCmd::Untrust { cwd } => {
+            let cwd = config_cwd(cwd)?;
+            let Some(path) = config::find_project(&cwd) else {
+                bail!("no .cek/config.yaml here or above, up to the repository root");
+            };
+            let mut trust = Trust::load()?;
+            if trust.untrust(&path) {
+                trust.save()?;
+                println!("{} is no longer trusted; it can only make settings stricter.", path.display());
+            } else {
+                println!("{} was not trusted.", path.display());
+            }
+            Ok(0)
+        }
+    }
+}
+
+fn show_config(cfg: &Config) -> String {
+    use std::fmt::Write as _;
+    let mut o = String::new();
+    let _ = writeln!(o, "files:");
+    let user_state = if cfg.errors.iter().any(|e| e.path == cfg.user_path) {
+        "has problems, not used; run cek config check"
+    } else if cfg.layers.iter().any(|l| l.kind == LayerKind::User) {
+        "used"
+    } else {
+        "not found"
+    };
+    let _ = writeln!(o, "  user     {} ({user_state})", cfg.user_path.display());
+    match &cfg.project_path {
+        None => {
+            let _ = writeln!(o, "  project  none here or above, up to the repository root");
+        }
+        Some(p) => {
+            let state = match cfg.layers.iter().find(|l| &l.path == p) {
+                None => "has problems, not used; run cek config check",
+                Some(l) if l.trusted => "used, trusted",
+                Some(_) => "used, not trusted: it can only make settings stricter",
+            };
+            let _ = writeln!(o, "  project  {} ({state})", p.display());
+        }
+    }
+    let (ask, block) = cfg.install(None, None);
+    let _ = writeln!(o, "\ninstall:");
+    let _ = writeln!(o, "  ask_at         {:<10} {}", ask.value.as_str(), ask.source);
+    let _ = writeln!(o, "  block_at       {:<10} {}", block.value.as_str(), block.source);
+    let _ = writeln!(o, "\nguard (checked now; the guard itself arrives in a later release):");
+    let en = cfg.guard_enabled();
+    let _ = writeln!(o, "  enabled        {:<10} {}", en.value, en.source);
+    let mode = cfg.mode();
+    let _ = writeln!(o, "  mode           {:<10} {}", mode.value.to_string(), mode.source);
+    let un = cfg.on_unreadable();
+    let _ = writeln!(o, "  on_unreadable  {:<10} {}", un.value.as_str(), un.source);
+    let lists = [
+        ("protected.branches", cfg.protected(ProtectedList::Branches)),
+        ("protected.environments", cfg.protected(ProtectedList::Environments)),
+        ("protected.paths", cfg.protected(ProtectedList::Paths)),
+        ("safe_paths", cfg.safe_paths()),
+    ];
+    for (name, values) in lists {
+        if values.is_empty() {
+            let _ = writeln!(o, "  {name}: none");
+            continue;
+        }
+        let _ = writeln!(o, "  {name}:");
+        for v in values {
+            let _ = writeln!(o, "    {:<24} {}", v.value, v.source);
+        }
+    }
+    for layer in &cfg.layers {
+        let g = &layer.file.guard;
+        for (k, e) in g
+            .packs
+            .iter()
+            .map(|(k, e)| (format!("packs.{k}"), e))
+            .chain(g.rules.iter().map(|(k, e)| (format!("rules.{k}"), e)))
+        {
+            let _ = writeln!(o, "  {k} = {e}   {}", layer.path.display());
+        }
+    }
+    let allows = cfg.allows();
+    if !allows.is_empty() {
+        let _ = writeln!(o, "  allow:");
+        for a in allows {
+            let _ = writeln!(o, "    {}   {}", a.value, a.source);
+        }
+    }
+    let ignored: Vec<String> = cfg.layers.iter().flat_map(config::ignored).collect();
+    if !ignored.is_empty() {
+        let _ = writeln!(o, "\nignored, because the project config is not trusted (cek config trust):");
+        for i in ignored {
+            let _ = writeln!(o, "  - {i}");
+        }
+    }
+    o
 }

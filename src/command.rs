@@ -174,6 +174,9 @@ fn xargs_command(args: &[String]) -> &[String] {
 fn cek_cmd(args: &[String], out: &mut Vec<Intent>) {
     match args.first().map(String::as_str) {
         Some("approve") => out.push(Intent::CekSelf { what: "cek approve".into() }),
+        Some("config") if args.get(1).is_some_and(|a| a == "trust") => {
+            out.push(Intent::CekSelf { what: "cek config trust".into() })
+        }
         Some("init") if args.iter().any(|a| a == "--uninstall") => {
             out.push(Intent::CekSelf { what: "cek init --uninstall".into() })
         }

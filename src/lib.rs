@@ -5,6 +5,7 @@
 //! makes network calls of its own.
 
 pub mod command;
+pub mod config;
 pub mod discover;
 pub mod finding;
 pub mod fingerprint;
