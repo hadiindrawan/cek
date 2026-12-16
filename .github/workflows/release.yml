@@ -1,0 +1,72 @@
+name: Release
+
+# Push a tag like v0.1.0 to build and publish a release. Pull requests that
+# touch this file only build, so a broken build shows before the tag.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest, bin: cek }
+          - { target: x86_64-apple-darwin, os: macos-latest, bin: cek }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, bin: cek }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, bin: cek.exe }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Check that the binary runs
+        run: |
+          cek=target/${{ matrix.target }}/release/${{ matrix.bin }}
+          "$cek" --version
+          "$cek" scan tests/fixtures/good-skill
+          code=0; "$cek" scan tests/fixtures/exfil-skill || code=$?
+          test "$code" = 2
+      - run: tar czf cek-${{ matrix.target }}.tar.gz LICENSE README.md -C target/${{ matrix.target }}/release ${{ matrix.bin }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cek-${{ matrix.target }}
+          path: cek-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag against Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish with this version's changelog section as notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## \[/ || /^\[/ { on = index($0, "## [" v "]") == 1; next } on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+          (cd dist && sha256sum cek-*.tar.gz > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "cek $GITHUB_REF_NAME" --notes-file notes.md
